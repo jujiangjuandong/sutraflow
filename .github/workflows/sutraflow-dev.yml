@@ -68,6 +68,12 @@ jobs:
           psql -d sutra_audit <<'SQL'
           GRANT ALL ON ALL TABLES IN SCHEMA public TO sutraflow_app;
           GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO sutraflow_app;
+          -- audit migrations run AFTER this step as `sutraflow`; default
+          -- privileges must cover the tables they create (audit_event, …)
+          ALTER DEFAULT PRIVILEGES FOR ROLE sutraflow IN SCHEMA public
+              GRANT ALL ON TABLES TO sutraflow_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE sutraflow IN SCHEMA public
+              GRANT ALL ON SEQUENCES TO sutraflow_app;
           SQL
 
       - name: Apply engine + audit migrations
