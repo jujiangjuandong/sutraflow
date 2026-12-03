@@ -1,0 +1,12 @@
+workspace cargo test --no-fail-fast (macOS x86_64):
+ok-targets: 157
+passed-sum~ 3566 failed-sum~ 8
+test result: FAILED. 422 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.38s
+test result: FAILED. 8 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 1.14s
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.41s
+
+rerun results:
+sutra-channels audit_* --test-threads=1: 37/37 PASS
+sutra-transport-file file_spool_it isolated: 10/10 PASS
+sutra-transport-http EMFILE: deterministic FAIL on macOS (upstream test, env-specific)
