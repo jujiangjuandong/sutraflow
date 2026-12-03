@@ -1,0 +1,130 @@
+name: SutraFlow dev-stack smoke
+
+# SF00-04 supplement to the upstream CI gate (.github/workflows/ci.yml):
+# a real PostgreSQL 16 integration run of the SutraFlow dev stack —
+# schema migrations, sealed-package deploy, health checks, and one full
+# BPMN lifecycle (park -> restart -> resume -> terminal) against
+# examples/approval-hold. Runs on PRs and main; tier-2/testcontainers and
+# image builds stay with nightly.yml / release.yml as upstream designed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sutraflow-dev-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: sutra
+          POSTGRES_USER: sutraflow
+          POSTGRES_PASSWORD: sutraflow-dev-only
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U sutraflow -d sutra"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (repo pin)
+        run: |
+          rustup toolchain install
+          rustup default "$(grep channel rust/rust-toolchain.toml | awk '{print $2}')"
+
+      - name: Build sutra CLI + engine (locked deps)
+        working-directory: rust
+        run: cargo build --locked --release -p sutra-cli -p sutra-dist
+
+      - name: Create audit DB + engine role
+        env:
+          PGPASSWORD: sutraflow-dev-only
+        run: |
+          psql -h 127.0.0.1 -p 15432 -U sutraflow -d sutra \
+            -c "CREATE DATABASE sutra_audit;"
+          psql -h 127.0.0.1 -p 15432 -U sutraflow -d sutra <<'SQL'
+          CREATE ROLE sutraflow_app LOGIN NOBYPASSRLS PASSWORD 'sutraflow-dev-only';
+          GRANT ALL ON DATABASE sutra TO sutraflow_app;
+          GRANT ALL ON DATABASE sutra_audit TO sutraflow_app;
+          GRANT ALL ON ALL TABLES IN SCHEMA public TO sutraflow_app;
+          GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO sutraflow_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE sutraflow IN SCHEMA public
+              GRANT ALL ON TABLES TO sutraflow_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE sutraflow IN SCHEMA public
+              GRANT ALL ON SEQUENCES TO sutraflow_app;
+          SQL
+          psql -h 127.0.0.1 -p 15432 -U sutraflow -d sutra_audit \
+            -c "GRANT ALL ON ALL TABLES IN SCHEMA public TO sutraflow_app;
+                GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO sutraflow_app;"
+
+      - name: Apply engine + audit migrations
+        run: |
+          rust/target/release/sutra migrate \
+            --url postgres://sutraflow:sutraflow-dev-only@127.0.0.1:15432/sutra \
+            --audit-url postgres://sutraflow:sutraflow-dev-only@127.0.0.1:15432/sutra_audit
+
+      - name: Package approval-hold example
+        run: |
+          mkdir -p deploy/sutraflow-dev/packages
+          rust/target/release/sutra package \
+            examples/approval-hold/deployments-src/default--approval--1.0.0 \
+            -o deploy/sutraflow-dev/packages
+
+      - name: Boot engine + drive BPMN lifecycle
+        run: |
+          export SUTRA_DEPLOYMENTS_DIR="$PWD/deploy/sutraflow-dev/packages"
+          export SUTRA_HTTP_PORT=18080
+          export SUTRA_DATASOURCE_URL=postgres://sutraflow_app:sutraflow-dev-only@127.0.0.1:15432/sutra
+          export SUTRA_DATASOURCE_USERNAME=sutraflow_app
+          export SUTRA_DATASOURCE_PASSWORD=sutraflow-dev-only
+          export SUTRA_AUDIT_SQL_URL=postgres://sutraflow_app:sutraflow-dev-only@127.0.0.1:15432/sutra_audit
+          export SUTRA_AUDIT_SQL_USERNAME=sutraflow_app
+          export SUTRA_AUDIT_SQL_PASSWORD=sutraflow-dev-only
+          export SUTRA_AUDIT_SPOOL_DIR=/tmp/sutra-audit-spool
+          rust/target/release/sutra-engine > /tmp/sutra-engine.log 2>&1 &
+          ENGINE_PID=$!
+          trap 'kill $ENGINE_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:18080/sutra/health/ready && break || sleep 2
+          done
+          B=http://127.0.0.1:18080
+          # park
+          curl -fsS -X POST $B/channels/approval-request \
+            -H 'Content-Type: application/json' -H 'X-Api-Key: approval-demo-key' \
+            -d '{"ApprovalRequest":{"E2EId":"CI-E2E-1","Amount":"1500.00"}}' -o /dev/null -w '%{http_code}\n'
+          # duplicate must be rejected
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST $B/channels/approval-request \
+            -H 'Content-Type: application/json' -H 'X-Api-Key: approval-demo-key' \
+            -d '{"ApprovalRequest":{"E2EId":"CI-E2E-1","Amount":"1.00"}}')
+          test "$code" = "409" || { echo "expected 409 alias conflict, got $code"; exit 1; }
+          # restart engine mid-park (G06 recovery)
+          kill $ENGINE_PID; wait $ENGINE_PID 2>/dev/null || true
+          rust/target/release/sutra-engine >> /tmp/sutra-engine.log 2>&1 &
+          ENGINE_PID=$!
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:18080/sutra/health/ready && break || sleep 2
+          done
+          # resume -> completes
+          curl -fsS -X POST $B/channels/approval-decision \
+            -H 'Content-Type: application/json' -H 'X-Api-Key: approval-demo-key' \
+            -d '{"ApprovalDecision":{"E2EId":"CI-E2E-1","Decision":"APPROVE"}}' -o /dev/null -w '%{http_code}\n'
+          sleep 2
+          # terminal state + retired alias
+          psql -h 127.0.0.1 -p 15432 -U sutraflow -d sutra -Atc \
+            "SELECT count(*) FROM instance_state WHERE terminal_at IS NOT NULL;" | grep -q '^1$'
+          psql -h 127.0.0.1 -p 15432 -U sutraflow -d sutra -Atc \
+            "SELECT live FROM alias_index WHERE alias_value='CI-E2E-1';" | grep -q '^f$'
+          # audit rows landed in the independent audit DB
+          n=$(psql -h 127.0.0.1 -p 15432 -U sutraflow -d sutra_audit -Atc \
+            "SELECT count(*) FROM audit_event;")
+          test "$n" -gt 0 || { echo "no audit events"; exit 1; }
+          echo "smoke OK: lifecycle complete, audit events=$n"
