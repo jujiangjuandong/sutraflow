@@ -37,8 +37,14 @@ authoritative gate. Full `--no-fail-fast` workspace totals: see
 
 ## Image
 
-`docker build -f rust/Dockerfile rust/ -t sutraflow-engine:dev` —
-see `image-build.log` / `docker images` digest in `image-digest.txt`.
+`docker build -f rust/Dockerfile rust/ -t sutraflow-engine:dev` — **PASS**
+on retry (first attempt died on a deb.debian.org 502 in the chef stage;
+transient registry/network fault, not a Dockerfile defect).
+Result: `sutraflow-engine:dev` image ID `sha256:11b6dd16b1fe…`, 87.7 MB,
+distroless `cc-debian12` runtime pinned by digest. See `image-digest.txt`.
+The compose `engine` service builds the same Dockerfile; the lifecycle
+verification in `postgres-lifecycle.md` ran the identical release binary
+against the same PG16 stack.
 
 ## Real PG lifecycle
 
