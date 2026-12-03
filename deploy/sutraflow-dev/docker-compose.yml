@@ -1,0 +1,69 @@
+# SutraFlow dev stack (SF00-03): PostgreSQL 16 engine DB + independent audit DB
+# + sutra-engine + durable audit spool. Isolated project name, ports and
+# volumes — does not touch other projects' databases or containers.
+#
+# Usage:
+#   docker compose -f deploy/sutraflow-dev/docker-compose.yml up -d --build
+#   docker compose -f deploy/sutraflow-dev/docker-compose.yml down        # keep data
+#   docker compose -f deploy/sutraflow-dev/docker-compose.yml down -v     # wipe data
+#
+# Engine image: built from rust/Dockerfile (same as `make image`).
+# Packages: drop sealed `.sutra` archives into ./packages (see README.md).
+
+name: sutraflow-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: sutraflow-postgres
+    environment:
+      POSTGRES_DB: sutra
+      POSTGRES_USER: ${SUTRA_DB_USER:-sutraflow}
+      POSTGRES_PASSWORD: ${SUTRA_DB_PASSWORD:-sutraflow-dev-only}
+    ports:
+      - "127.0.0.1:${SUTRA_PG_PORT:-15432}:5432"
+    volumes:
+      - sutraflow-postgres-data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d sutra"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  engine:
+    build:
+      context: ../../rust
+      dockerfile: Dockerfile
+    image: sutraflow-engine:dev
+    container_name: sutraflow-engine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SUTRA_HTTP_PORT: "8080"
+      SUTRA_DEPLOYMENTS_DIR: /deployments
+      # Engine runtime role: NOBYPASSRLS non-superuser (see init/01-audit-db.sql).
+      # Migrations are applied separately as the `sutraflow` admin role.
+      SUTRA_DATASOURCE_URL: postgres://sutraflow_app:${SUTRA_DB_PASSWORD:-sutraflow-dev-only}@postgres:5432/sutra
+      SUTRA_DATASOURCE_USERNAME: sutraflow_app
+      SUTRA_DATASOURCE_PASSWORD: ${SUTRA_DB_PASSWORD:-sutraflow-dev-only}
+      # Independent audit database (same PG instance, separate database).
+      SUTRA_AUDIT_SQL_URL: postgres://sutraflow_app:${SUTRA_DB_PASSWORD:-sutraflow-dev-only}@postgres:5432/sutra_audit
+      SUTRA_AUDIT_SQL_USERNAME: sutraflow_app
+      SUTRA_AUDIT_SQL_PASSWORD: ${SUTRA_DB_PASSWORD:-sutraflow-dev-only}
+      # Durable audit spool — survives audit-DB outages.
+      SUTRA_AUDIT_SPOOL_DIR: /audit-spool
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - ./packages:/deployments:ro
+      - sutraflow-audit-spool:/audit-spool
+    ports:
+      - "127.0.0.1:${SUTRA_HTTP_PORT_HOST:-18080}:8080"
+    # NOTE: the runtime image is distroless (no shell/wget), so Docker HEALTHCHECK
+    # cannot exec inside it. Poll readiness from the host instead:
+    #   curl -fsS http://127.0.0.1:18080/sutra/health/ready
+
+volumes:
+  sutraflow-postgres-data:
+  sutraflow-audit-spool:
