@@ -107,6 +107,10 @@ pub struct TimerWait {
 /// carries the end-event outputs exactly like [`ExecResult`]; `Suspended` carries the
 /// snapshot the persistence layer encodes so a later relay can resume.
 #[derive(Debug, Clone)]
+// The Suspended variant carries the whole quiescent-point frontier (waits, timers, retry
+// state, activity identity, pending tasks) — boxing it would only move the size behind a
+// pointer on a once-per-pass result.
+#[allow(clippy::large_enum_variant)]
 pub enum StatefulExecResult {
     Completed {
         instance_id: String,
@@ -178,7 +182,37 @@ pub enum StatefulExecResult {
         /// (`sutra.waitAct.<nodeId>`). Lets a resume name the SAME activity on `NODE_LEFT`
         /// and, later, fence a late relay to the activity that actually waited.
         wait_activity: BTreeMap<String, String>,
+        /// Managed human tasks this pass parked FRESH (`<q:task>` userTasks, SF03-A). The
+        /// park step turns each into a `human_task` row in the same commit as the snapshot —
+        /// an in-memory hand-off only, never persisted here (the row is the authority).
+        pending_tasks: Vec<PendingTask>,
     },
+}
+
+/// One managed human task a pass parked at (SF03-A). Every field is already evaluated
+/// against the instance variables — literals pass through, `${feel}` expressions resolve
+/// once at task creation. The dispatch layer stamps `tenant`/`process_version` from the
+/// channel binding's package labels before the commit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingTask {
+    /// The parked node (`activity_definition_key`).
+    pub node_id: String,
+    /// BPMN `name` attribute (may be empty).
+    pub name: String,
+    /// `<instance_id>:<activation_seq>` minted when the node activated — the HT17/HT18 fence.
+    pub activity_instance_id: String,
+    /// Resolved single assignee, when bound.
+    pub assignee: Option<String>,
+    /// Resolved candidate users.
+    pub candidate_users: Vec<String>,
+    /// Resolved candidate groups.
+    pub candidate_groups: Vec<String>,
+    /// 0–100 (default 50).
+    pub priority: i32,
+    /// RFC 3339 due instant, when bound.
+    pub due_date: Option<String>,
+    /// RFC 3339 follow-up instant, when bound.
+    pub follow_up_date: Option<String>,
 }
 
 impl StatefulExecResult {
@@ -1244,6 +1278,7 @@ impl TokenExecutor {
                     .filter(|(node, _)| state.waiting.contains(node))
                     .map(|(n, a)| (n.clone(), a.clone()))
                     .collect(),
+                pending_tasks: state.pending_tasks.clone(),
             });
         }
         if !state.reached_end {
@@ -1481,6 +1516,7 @@ impl TokenExecutor {
                     None => {
                         state.park_fresh(id);
                         self.schedule_timer_boundaries(id, state)?;
+                        self.emit_pending_task(id, state)?;
                         left_handled = true;
                     }
                 }
@@ -3861,6 +3897,9 @@ impl TokenExecutor {
             parent.instance_id.clone(),
             Rc::clone(&parent.ctx),
         );
+        // A managed <q:task> cannot park mid-scope (same limitation class as
+        // retry_parkable): fail closed rather than drop the durable task row.
+        sub_state.task_parkable = false;
         sub_state
             .work
             .push_back(sub.start_event().map_err(fatal)?.id().to_string());
@@ -3896,6 +3935,9 @@ impl TokenExecutor {
             parent.instance_id.clone(),
             Rc::clone(&parent.ctx),
         );
+        // A managed <q:task> cannot park mid-scope (same limitation class as
+        // retry_parkable): fail closed rather than drop the durable task row.
+        sub_state.task_parkable = false;
         // The sub-state's wait frontier is DISCARDED when this runner returns (only `visited`
         // flows back to the parent), so nothing here can park: a `<q:retry>` backoff timer
         // recorded on it would be silently dropped. The loader refuses the placement; this is the
@@ -3950,6 +3992,9 @@ impl TokenExecutor {
             parent.instance_id.clone(),
             Rc::clone(&parent.ctx),
         );
+        // A managed <q:task> cannot park mid-scope (same limitation class as
+        // retry_parkable): fail closed rather than drop the durable task row.
+        sub_state.task_parkable = false;
         sub_state.store_tx = Some(HashMap::new()); // active transaction scope
         let result: Result<bool, Signal> = async {
             sub_state
@@ -4019,6 +4064,9 @@ impl TokenExecutor {
             parent.instance_id.clone(),
             Rc::clone(&parent.ctx),
         );
+        // A managed <q:task> cannot park mid-scope (same limitation class as
+        // retry_parkable): fail closed rather than drop the durable task row.
+        sub_state.task_parkable = false;
         sub_state.store_tx = parent.store_tx.take(); // join the enclosing tx scope, if any
         let result: Result<(), Signal> = async {
             for activity in inner.nodes() {
@@ -4138,6 +4186,9 @@ impl TokenExecutor {
             parent.instance_id.clone(),
             Rc::clone(&parent.ctx),
         );
+        // A managed <q:task> cannot park mid-scope (same limitation class as
+        // retry_parkable): fail closed rather than drop the durable task row.
+        sub_state.task_parkable = false;
         sub_state.store_tx = parent.store_tx.take();
         let result: Result<(), Signal> = async {
             sub_state
@@ -4699,6 +4750,183 @@ impl TokenExecutor {
             }
         }
         Ok(())
+    }
+
+    // ---- managed human tasks (<q:task> userTask → PendingTask, SF03-A) ----------------------
+
+    /// After a FRESH park at `node_id`, emit a [`PendingTask`] when the node is a managed
+    /// `<q:task>` userTask. No-op for every other node kind and for a channel-driven
+    /// userTask. A managed task inside a sub-state scope fails closed: the inline runners
+    /// cannot create the durable row mid-scope, so parking one there is an error, never a
+    /// silently taskless wait.
+    fn emit_pending_task(
+        &self,
+        node_id: &str,
+        state: &mut ExecutionState<'_>,
+    ) -> Result<(), Signal> {
+        let Ok(Node::UserTask {
+            name,
+            task: Some(binding),
+            ..
+        }) = state.process.node(node_id)
+        else {
+            return Ok(());
+        };
+        if !state.task_parkable {
+            return Err(fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "Managed <q:task> userTask '{node_id}' parked inside a sub-process scope \
+                     on instance {} — inline sub-process runners cannot create the durable \
+                     human_task row mid-scope. Model the task at the top level of the process.",
+                    state.instance_id
+                ),
+            ));
+        }
+        let vars = state.ctx.borrow().variables.clone();
+        let activity_instance_id = state.wait_activity.get(node_id).cloned().ok_or_else(|| {
+            fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "Managed <q:task> userTask '{node_id}' parked without an \
+                         activity_instance_id binding on instance {}",
+                    state.instance_id
+                ),
+            )
+        })?;
+        let eval_text = |raw: &str, what: &str| -> Result<String, Signal> {
+            self.eval_task_field(raw, &vars, what)
+        };
+        let assignee = match &binding.assignee {
+            Some(raw) => Some(eval_text(raw, "assignee")?),
+            None => None,
+        };
+        let mut candidate_users = Vec::new();
+        for raw in &binding.candidate_users {
+            self.eval_task_list_item(raw, &vars, "candidateUsers", &mut candidate_users)?;
+        }
+        let mut candidate_groups = Vec::new();
+        for raw in &binding.candidate_groups {
+            self.eval_task_list_item(raw, &vars, "candidateGroups", &mut candidate_groups)?;
+        }
+        let priority = match &binding.priority {
+            Some(raw) => self.eval_task_priority(raw, &vars)?,
+            None => 50,
+        };
+        let due_date = match &binding.due_date {
+            Some(raw) => Some(eval_text(raw, "dueDate")?),
+            None => None,
+        };
+        let follow_up_date = match &binding.follow_up_date {
+            Some(raw) => Some(eval_text(raw, "followUpDate")?),
+            None => None,
+        };
+        state.pending_tasks.push(PendingTask {
+            node_id: node_id.to_string(),
+            name: name.clone().unwrap_or_default(),
+            activity_instance_id,
+            assignee,
+            candidate_users,
+            candidate_groups,
+            priority,
+            due_date,
+            follow_up_date,
+        });
+        Ok(())
+    }
+
+    /// Evaluate one `<q:task>` scalar field: a literal passes through; a `${feel}`
+    /// expression resolves once against the instance variables and stringifies.
+    fn eval_task_field(&self, raw: &str, vars: &Variables, what: &str) -> Result<String, Signal> {
+        let trimmed = raw.trim();
+        if !(trimmed.starts_with("${") && trimmed.ends_with('}')) {
+            return Ok(trimmed.to_string());
+        }
+        let expr = trimmed[2..trimmed.len() - 1].trim();
+        let value = (self.value_evaluator)(expr, vars).map_err(|e| {
+            fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "<q:task> @{what} expression '{expr}' did not evaluate: {}",
+                    e.message()
+                ),
+            )
+        })?;
+        task_value_to_text(&value, what)
+    }
+
+    /// Evaluate one item of a `<q:task>` candidate list: a literal stays a single entry; a
+    /// `${feel}` expression may resolve to a scalar (one entry) or a list (expanded).
+    fn eval_task_list_item(
+        &self,
+        raw: &str,
+        vars: &Variables,
+        what: &str,
+        out: &mut Vec<String>,
+    ) -> Result<(), Signal> {
+        let trimmed = raw.trim();
+        if !(trimmed.starts_with("${") && trimmed.ends_with('}')) {
+            out.push(trimmed.to_string());
+            return Ok(());
+        }
+        let expr = trimmed[2..trimmed.len() - 1].trim();
+        let value = (self.value_evaluator)(expr, vars).map_err(|e| {
+            fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "<q:task> @{what} expression '{expr}' did not evaluate: {}",
+                    e.message()
+                ),
+            )
+        })?;
+        match value {
+            FeelValue::List(items) => {
+                for item in &items {
+                    out.push(task_value_to_text(item, what)?);
+                }
+            }
+            other => out.push(task_value_to_text(&other, what)?),
+        }
+        Ok(())
+    }
+
+    /// Evaluate `<q:task @priority>`: a literal integer (loader-validated 0–100) or a
+    /// `${feel}` expression resolving to a number/integer in range.
+    fn eval_task_priority(&self, raw: &str, vars: &Variables) -> Result<i32, Signal> {
+        let trimmed = raw.trim();
+        if !(trimmed.starts_with("${") && trimmed.ends_with('}')) {
+            return trimmed.parse::<i32>().map_err(|_| {
+                fatal_diag(
+                    codes::RUNTIME_UNEXPECTED,
+                    format!("<q:task> @priority '{trimmed}' is not an integer"),
+                )
+            });
+        }
+        let expr = trimmed[2..trimmed.len() - 1].trim();
+        let value = (self.value_evaluator)(expr, vars).map_err(|e| {
+            fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "<q:task> @priority expression '{expr}' did not evaluate: {}",
+                    e.message()
+                ),
+            )
+        })?;
+        let n = match &value {
+            FeelValue::Number(d) => d.to_string().parse::<f64>().ok(),
+            FeelValue::String(s) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        };
+        match n {
+            Some(f) if (0.0..=100.0).contains(&f) && f.fract() == 0.0 => Ok(f as i32),
+            _ => Err(fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "<q:task> @priority expression '{expr}' resolved to {value:?} — \
+                     expected an integer 0–100"
+                ),
+            )),
+        }
     }
 
     // ---- emissions (q:reply / q:send → EmissionSink) -------------------------------------
@@ -5643,6 +5871,15 @@ struct ExecutionState<'p> {
     /// Wait nodes THIS pass parked as a new wait (park side-effects ran) — the
     /// `fresh_waits` of the suspend result.
     fresh_waits: Vec<String>,
+    /// Managed human tasks THIS pass parked fresh (`<q:task>` userTasks, SF03-A) — the
+    /// `pending_tasks` of the suspend result. Only the top-level state may collect them:
+    /// a sub-state runner cannot create the durable row mid-scope, so `task_parkable`
+    /// fails closed there instead of silently dropping the task.
+    pending_tasks: Vec<PendingTask>,
+    /// Whether a managed `<q:task>` park in THIS state may emit a [`PendingTask`]. True on
+    /// the top-level stateful walk; false inside every sub-state scope (the same limitation
+    /// class as `retry_parkable` — the inline runners cannot park mid-scope).
+    task_parkable: bool,
     /// The correlation dims the inbound message driving THIS pass carried (trace-id +
     /// the leg's `<q:alias>` value), stamped onto any cross-process reconstruction fragment
     /// `mark_coverage` writes at completion. Defaults empty (both `None`) for internal passes; the
@@ -5763,6 +6000,8 @@ impl<'p> ExecutionState<'p> {
             resume_entry: None,
             ghost_flows: HashSet::new(),
             fresh_waits: Vec::new(),
+            pending_tasks: Vec::new(),
+            task_parkable: true,
             correlation: CoverageCorrelation::default(),
         }
     }
@@ -6804,4 +7043,22 @@ fn now_utc() -> String {
     time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default()
+}
+
+/// Stringify a FEEL value for a `<q:task>` field. Scalars only — a list/map/function has no
+/// honest single-string form and fails the park closed rather than storing "[…]".
+fn task_value_to_text(value: &FeelValue, what: &str) -> Result<String, Signal> {
+    match value {
+        FeelValue::String(s) => Ok(s.clone()),
+        FeelValue::Number(d) => Ok(d.to_string()),
+        FeelValue::Boolean(b) => Ok(b.to_string()),
+        FeelValue::Instant(dt, _) => Ok(dt
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default()),
+        FeelValue::Null => Ok(String::new()),
+        other => Err(fatal_diag(
+            codes::RUNTIME_UNEXPECTED,
+            format!("<q:task> @{what} resolved to a non-scalar value ({other:?})"),
+        )),
+    }
 }

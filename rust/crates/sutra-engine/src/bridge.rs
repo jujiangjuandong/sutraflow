@@ -60,12 +60,12 @@ use sutra_persistence::snapshot::{InstanceSnapshot, RawSnapshot, SnapshotCrypto}
 use crate::snapshot_values;
 use sutra_persistence::step::{
     commit_step_with_timers_releasing_retiring_gated, CommitGate as _, StepAlias, StepSubject,
-    StepTimerWait, StepWait, StepWrite,
+    StepTaskWrite, StepTimerWait, StepWait, StepWrite,
 };
 use sutra_persistence::stores::{
-    DeadLetterRow, InboxSeenState, InboxStore, InstanceStore, OutboxEntry, PgDeadLetterStore,
-    PgInboxStore, PgInflightChainStore, PgInstanceStore, PgOutboxStore,
-    ReplyMode as PersistReplyMode,
+    DeadLetterRow, InboxSeenState, InboxStore, InstanceStore, NewHumanTask, OutboxEntry,
+    PgDeadLetterStore, PgHumanTaskStore, PgInboxStore, PgInflightChainStore, PgInstanceStore,
+    PgOutboxStore, ReplyMode as PersistReplyMode,
 };
 use sutra_persistence::{DeploymentId as PersistDeploymentId, PersistenceError};
 
@@ -765,6 +765,158 @@ fn step_timer_waits(
         .collect()
 }
 
+/// Parse an RFC 3339 task timestamp (`<q:task @dueDate>`/`@followUpDate` resolved values).
+fn parse_task_instant(raw: &str, field: &str, node: &str) -> Result<OffsetDateTime, Diagnostic> {
+    OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339).map_err(|e| {
+        Diagnostic::error(
+            channel_codes::RUNTIME_UNEXPECTED,
+            format!("<q:task> @{field} on '{node}' is not RFC 3339 ('{raw}'): {e}"),
+        )
+    })
+}
+
+impl PersistenceBridge {
+    /// The managed-task writes a step carries (SF03-A): `pending_tasks` → `Create` rows, and a
+    /// `CancelNode` sweep for every wait this step resolved by a NON-task cause (a managed
+    /// userTask has no channel, so a satisfied wait here is a timer boundary / migration —
+    /// never a message). The task-complete path supplies its own `Complete` write instead
+    /// (see `commit_task_complete`).
+    fn step_task_writes(
+        &self,
+        snapshot: &SuspendedInstance,
+        instance: Uuid,
+        satisfied_wait_nodes: &[String],
+    ) -> Result<Vec<StepTaskWrite>, Diagnostic> {
+        let mut writes = Vec::new();
+        for task in &snapshot.pending_tasks {
+            writes.push(StepTaskWrite::Create(NewHumanTask {
+                instance_id: instance,
+                process_id: snapshot.process_id.clone(),
+                process_version: task.process_version.clone(),
+                node_id: task.node_id.clone(),
+                activity_instance_id: task.activity_instance_id.clone(),
+                name: task.name.clone(),
+                assignee: task.assignee.clone(),
+                candidate_users: task.candidate_users.clone(),
+                candidate_groups: task.candidate_groups.clone(),
+                priority: task.priority,
+                due_date: task
+                    .due_date
+                    .as_deref()
+                    .map(|raw| parse_task_instant(raw, "dueDate", &task.node_id))
+                    .transpose()?,
+                follow_up_date: task
+                    .follow_up_date
+                    .as_deref()
+                    .map(|raw| parse_task_instant(raw, "followUpDate", &task.node_id))
+                    .transpose()?,
+                tenant_id: task.tenant.clone(),
+            }));
+        }
+        for node in satisfied_wait_nodes {
+            writes.push(StepTaskWrite::CancelNode {
+                node_id: node.clone(),
+                activity_instance_id: snapshot.wait_activity.get(node).cloned(),
+                reason: "WAIT_RESOLVED".to_string(),
+            });
+        }
+        Ok(writes)
+    }
+    /// The shared wait→wait commit body: `task_writes` are the caller-assembled managed-task
+    /// writes (creates + non-task cancel sweeps for [`Self::commit_repark_retiring`]; a
+    /// leading `Complete` plus the same set for [`Self::commit_task_complete`]).
+    #[allow(clippy::too_many_arguments)]
+    async fn repark_commit(
+        &self,
+        deployment: &sutra_executor::DeploymentId,
+        instance_id: &str,
+        snapshot: &SuspendedInstance,
+        satisfied_wait_nodes: &[String],
+        aliases: &[AliasRecord],
+        timer_waits: &[TimerWaitRecord],
+        emissions: &[OutboxEmission],
+        retired_aliases: &[AliasRecord],
+        task_writes: Vec<StepTaskWrite>,
+    ) -> Result<(), Diagnostic> {
+        let dep = persist_dep(deployment)?;
+        let instance = parse_instance(instance_id)?;
+        let mut step = StepWrite {
+            deployment: dep.clone(),
+            instance_id: instance,
+            snapshot: self.encode_snapshot(snapshot, instance_id)?,
+            waits: snapshot
+                .waiting_nodes
+                .iter()
+                .map(|node| StepWait {
+                    node_id: node.clone(),
+                    process_id: snapshot.process_id.clone(),
+                    correlation_key: None,
+                })
+                .collect(),
+            resolved_waits: satisfied_wait_nodes.to_vec(),
+            aliases: aliases
+                .iter()
+                .map(|a| StepAlias {
+                    alias_name: a.name.clone(),
+                    alias_value: a.value.clone(),
+                    unique: a.unique,
+                })
+                .collect(),
+            subjects: self.blind_subjects(snapshot)?,
+            outbox: outbox_entries(&dep, emissions)?,
+            // The channel-call retry WITHDRAWAL set: every node in a backoff window at this
+            // quiescent point loses its outstanding request rows in the same commit (a
+            // superseded request must neither deliver late nor poison later). Idempotent —
+            // the marked set is authoritative per snapshot, and a re-drive clears its node's
+            // marker BEFORE the fresh emission enqueues.
+            withdrawn_call_nodes: snapshot.retry_backoff.keys().cloned().collect(),
+            inbox_seen: self.pending_for(&dep),
+            tasks: task_writes,
+        };
+        let timers = step_timer_waits(timer_waits, &snapshot.process_id)?;
+        // Re-park = the wait→wait shape of a RESUMED step: the claim taken before rehydrate
+        // is handed back inside this same transaction, so the new frontier and the
+        // hand-back become visible together (and a crash before the commit leaves the claim
+        // for the StuckInstanceScanner rather than a half-advanced instance).
+        // The waits this step resolved lose their correlation keys in the same transaction.
+        let retired: Vec<(String, String)> = retired_aliases
+            .iter()
+            .map(|a| (a.name.clone(), a.value.clone()))
+            .collect();
+        let reserved = self.reserve_local(&mut step.outbox);
+        let gate = self.audit_gate();
+        let committed = commit_riding_out_outage("re-park step commit", || {
+            commit_step_with_timers_releasing_retiring_gated(
+                &self.pool,
+                &step,
+                &timers,
+                Some(&self.claim_owner),
+                &retired,
+                &gate,
+            )
+        })
+        .await;
+        let gate_failure = self.settle_attempts(gate, &committed);
+        self.after_enqueue(deployment, &step.outbox, reserved, committed.is_ok())
+            .await;
+        if let (Err(_), Some(d)) = (&committed, gate_failure) {
+            return Err(d);
+        }
+        committed.map_err(|e| persistence_diag("re-park step commit failed", &e))?;
+        info!(
+            instance_id,
+            deployment = deployment.value(),
+            satisfied = ?satisfied_wait_nodes,
+            retired_aliases = retired.len(),
+            waiting = ?snapshot.waiting_nodes,
+            timers = timer_waits.len(),
+            emissions = emissions.len(),
+            "instance re-parked at a new frontier"
+        );
+        Ok(())
+    }
+}
+
 #[async_trait::async_trait(?Send)]
 impl InstanceBridge for PersistenceBridge {
     /// `commit_complete` deletes the instance's `channel_instance` row in its own transaction.
@@ -811,6 +963,7 @@ impl InstanceBridge for PersistenceBridge {
             // timeout/poison), but derived uniformly: the marked set IS the withdrawal set.
             withdrawn_call_nodes: snapshot.retry_backoff.keys().cloned().collect(),
             inbox_seen: self.pending_for(&dep),
+            tasks: self.step_task_writes(snapshot, instance, &[])?,
         };
         let timers = step_timer_waits(timer_waits, &snapshot.process_id)?;
         let reserved = self.reserve_local(&mut step.outbox);
@@ -896,6 +1049,8 @@ impl InstanceBridge for PersistenceBridge {
             // Recomputed fresh at each re-park (persisted_variables) — not needed on load.
             encrypt_names: Vec::new(),
             subjects: Vec::new(),
+            // A persisted instance's tasks already exist as rows — nothing to hand off.
+            pending_tasks: Vec::new(),
         }))
     }
 
@@ -1019,6 +1174,15 @@ impl InstanceBridge for PersistenceBridge {
                 PgOutboxStore::enqueue_in(&mut tx, entry).await?;
             }
             PgInflightChainStore::clear_in(&mut tx, &dep, instance).await?;
+            // Managed human tasks of a terminating instance cancel in the SAME commit (HT15):
+            // no open task may outlive the flow that created it.
+            PgHumanTaskStore::cancel_open_for_instance_in(
+                &mut tx,
+                &dep,
+                instance,
+                "INSTANCE_TERMINATED",
+            )
+            .await?;
             gate.before_commit(&mut tx).await?;
             tx.commit()
                 .await
@@ -1079,81 +1243,64 @@ impl InstanceBridge for PersistenceBridge {
         emissions: &[OutboxEmission],
         retired_aliases: &[AliasRecord],
     ) -> Result<(), Diagnostic> {
-        let dep = persist_dep(deployment)?;
         let instance = parse_instance(instance_id)?;
-        let mut step = StepWrite {
-            deployment: dep.clone(),
-            instance_id: instance,
-            snapshot: self.encode_snapshot(snapshot, instance_id)?,
-            waits: snapshot
-                .waiting_nodes
-                .iter()
-                .map(|node| StepWait {
-                    node_id: node.clone(),
-                    process_id: snapshot.process_id.clone(),
-                    correlation_key: None,
-                })
-                .collect(),
-            resolved_waits: satisfied_wait_nodes.to_vec(),
-            aliases: aliases
-                .iter()
-                .map(|a| StepAlias {
-                    alias_name: a.name.clone(),
-                    alias_value: a.value.clone(),
-                    unique: a.unique,
-                })
-                .collect(),
-            subjects: self.blind_subjects(snapshot)?,
-            outbox: outbox_entries(&dep, emissions)?,
-            // The channel-call retry WITHDRAWAL set: every node in a backoff window at this
-            // quiescent point loses its outstanding request rows in the same commit (a
-            // superseded request must neither deliver late nor poison later). Idempotent —
-            // the marked set is authoritative per snapshot, and a re-drive clears its node's
-            // marker BEFORE the fresh emission enqueues.
-            withdrawn_call_nodes: snapshot.retry_backoff.keys().cloned().collect(),
-            inbox_seen: self.pending_for(&dep),
-        };
-        let timers = step_timer_waits(timer_waits, &snapshot.process_id)?;
-        // Re-park = the wait→wait shape of a RESUMED step: the claim taken before rehydrate
-        // is handed back inside this same transaction, so the new frontier and the
-        // hand-back become visible together (and a crash before the commit leaves the claim
-        // for the StuckInstanceScanner rather than a half-advanced instance).
-        // The waits this step resolved lose their correlation keys in the same transaction.
-        let retired: Vec<(String, String)> = retired_aliases
-            .iter()
-            .map(|a| (a.name.clone(), a.value.clone()))
-            .collect();
-        let reserved = self.reserve_local(&mut step.outbox);
-        let gate = self.audit_gate();
-        let committed = commit_riding_out_outage("re-park step commit", || {
-            commit_step_with_timers_releasing_retiring_gated(
-                &self.pool,
-                &step,
-                &timers,
-                Some(&self.claim_owner),
-                &retired,
-                &gate,
-            )
-        })
-        .await;
-        let gate_failure = self.settle_attempts(gate, &committed);
-        self.after_enqueue(deployment, &step.outbox, reserved, committed.is_ok())
-            .await;
-        if let (Err(_), Some(d)) = (&committed, gate_failure) {
-            return Err(d);
-        }
-        committed.map_err(|e| persistence_diag("re-park step commit failed", &e))?;
-        info!(
+        let task_writes = self.step_task_writes(snapshot, instance, satisfied_wait_nodes)?;
+        self.repark_commit(
+            deployment,
             instance_id,
-            deployment = deployment.value(),
-            satisfied = ?satisfied_wait_nodes,
-            retired_aliases = retired.len(),
-            waiting = ?snapshot.waiting_nodes,
-            timers = timer_waits.len(),
-            emissions = emissions.len(),
-            "instance re-parked at a new frontier"
-        );
-        Ok(())
+            snapshot,
+            satisfied_wait_nodes,
+            aliases,
+            timer_waits,
+            emissions,
+            retired_aliases,
+            task_writes,
+        )
+        .await
+    }
+
+    async fn commit_task_complete(
+        &self,
+        deployment: &sutra_executor::DeploymentId,
+        instance_id: &str,
+        task_id: &str,
+        expected_version: Option<i32>,
+        actor: Option<&str>,
+        snapshot: &SuspendedInstance,
+        satisfied_wait_nodes: &[String],
+        aliases: &[AliasRecord],
+        timer_waits: &[TimerWaitRecord],
+        emissions: &[OutboxEmission],
+    ) -> Result<(), Diagnostic> {
+        let instance = parse_instance(instance_id)?;
+        let task_uuid = Uuid::parse_str(task_id).map_err(|e| {
+            Diagnostic::error(
+                channel_codes::RUNTIME_UNEXPECTED,
+                format!("task-complete carries unparseable task_id '{task_id}': {e}"),
+            )
+        })?;
+        // The Complete write leads: the guarded transition flips the task inside THIS commit,
+        // so status and flow advance are one transaction (HT14). A guard miss (terminal task,
+        // stale version) fails the whole step — the token never advances on a task that did
+        // not actually complete (HT07).
+        let mut task_writes = vec![StepTaskWrite::Complete {
+            task_id: task_uuid,
+            expected_version,
+            actor: actor.map(str::to_string),
+        }];
+        task_writes.extend(self.step_task_writes(snapshot, instance, satisfied_wait_nodes)?);
+        self.repark_commit(
+            deployment,
+            instance_id,
+            snapshot,
+            satisfied_wait_nodes,
+            aliases,
+            timer_waits,
+            emissions,
+            &[],
+            task_writes,
+        )
+        .await
     }
 
     async fn claim_instance(
@@ -1242,6 +1389,13 @@ impl InstanceBridge for PersistenceBridge {
             .await
             .map_err(PersistenceError::db("failed-step wait resolveAll"))?;
             PgInflightChainStore::clear_in(&mut tx, &dep, instance).await?;
+            PgHumanTaskStore::cancel_open_for_instance_in(
+                &mut tx,
+                &dep,
+                instance,
+                "INSTANCE_FAILED",
+            )
+            .await?;
             gate.before_commit(&mut tx).await?;
             tx.commit()
                 .await

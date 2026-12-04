@@ -45,6 +45,15 @@ pub async fn commit_step(pool: &sqlx::MySqlPool, step: &StepWrite) -> Result<()>
 /// atomicity by dropping the transaction before commit; production callers use
 /// [`commit_step`].
 pub async fn write_step_in(conn: &mut sqlx::MySqlConnection, step: &StepWrite) -> Result<()> {
+    // Managed human tasks are PostgreSQL-only (the V1501 schema ships in the PG migration
+    // set); a step carrying task writes on another dialect fails closed rather than
+    // silently dropping them.
+    if !step.tasks.is_empty() {
+        return Err(PersistenceError::InvalidArgument(
+            "human_task writes require the PostgreSQL persistence backend".to_owned(),
+        ));
+    }
+
     for node_id in &step.resolved_waits {
         sqlx::query(
             "UPDATE waiting_event SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP(6) \

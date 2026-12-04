@@ -134,6 +134,7 @@ fn suspended() -> SuspendedInstance {
         retry_backoff: Default::default(),
         activation_seq: 0,
         wait_activity: Default::default(),
+        pending_tasks: Vec::new(),
     }
 }
 

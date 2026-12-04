@@ -21,8 +21,8 @@ use uuid::Uuid;
 
 use crate::scope::{begin_deployment_tx, set_deployment_guc};
 use crate::stores::{
-    AuditEventRow, OutboxEntry, PgAliasStore, PgAuditEventStore, PgInstanceStore, PgOutboxStore,
-    PgSubjectIndexStore, PgWaitStateStore, STATUS_WAITING,
+    AuditEventRow, OutboxEntry, PgAliasStore, PgAuditEventStore, PgHumanTaskStore, PgInstanceStore,
+    PgOutboxStore, PgSubjectIndexStore, PgWaitStateStore, STATUS_WAITING,
 };
 use crate::{DeploymentId, PersistenceError, Result};
 
@@ -58,6 +58,38 @@ pub struct StepSubject {
     pub subject_name: String,
     /// The blind index — lowercase hex of `HMAC-SHA256(indexKey, normalize(value))`.
     pub blind_value: String,
+}
+
+/// One managed human-task write a step commits atomically with the snapshot (SF03-A,
+/// `docs/SF03-HUMAN-TASK-ADR.md`). The task row is the authoritative task state; these writes
+/// make "task created ⇔ activity parked" and "task completed ⇔ flow resumed" single-commit
+/// facts — a crash can never leave one side without the other (HT13/HT14).
+#[derive(Debug, Clone)]
+pub enum StepTaskWrite {
+    /// Park-step task creation: insert the `human_task` row for a managed `userTask` the
+    /// instance just parked at. The `(instance, activity_instance_id)` unique index makes a
+    /// replayed park fail closed rather than double-create.
+    Create(crate::stores::NewHumanTask),
+    /// Task-completion resume: flip THIS task to COMPLETED inside the resume commit. The
+    /// guarded transition runs under `FOR UPDATE`; `expected_version` is the API caller's
+    /// optimistic-concurrency token (`None` for internal callers). A `None` result — task
+    /// gone, terminal, or version moved — fails the whole step, so a repeated complete can
+    /// never re-drive the token (HT07).
+    Complete {
+        task_id: Uuid,
+        expected_version: Option<i32>,
+        actor: Option<String>,
+    },
+    /// Cancel every still-open task of the instance — the terminal commit's sweep (HT15).
+    CancelInstance { reason: String },
+    /// Cancel the open task parked at `node_id` because its wait was resolved by a non-task
+    /// cause (interrupting timer boundary, migration). `activity_instance_id` fences the
+    /// sweep to the current activation when known (HT18).
+    CancelNode {
+        node_id: String,
+        activity_instance_id: Option<String>,
+        reason: String,
+    },
 }
 
 /// Everything one logical step persists atomically at its quiescent point.
@@ -97,6 +129,9 @@ pub struct StepWrite {
     /// whose record another delivery committed first rolls the step back
     /// ([`PersistenceError::InboxDuplicate`]).
     pub inbox_seen: Vec<(String, String)>,
+    /// Managed human-task writes this step commits atomically (SF03-A). Empty for every step
+    /// outside the managed-task feature — the pre-SF03 behaviour.
+    pub tasks: Vec<StepTaskWrite>,
 }
 
 /// Commits one logical step in a single deployment-scoped transaction — or nothing.
@@ -225,6 +260,65 @@ pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> R
             &subject.blind_value,
         )
         .await?;
+    }
+
+    // Managed human-task writes (SF03-A): creations, the completion that rides a resume, and
+    // the cancel sweeps — all inside THIS transaction, so task state and flow state commit or
+    // roll back together. A `Complete` whose guard matches nothing fails the step: the token
+    // must not advance on a task that did not actually complete (HT07/HT14).
+    for task_write in &step.tasks {
+        match task_write {
+            StepTaskWrite::Create(new_task) => {
+                PgHumanTaskStore::create_in(conn, &step.deployment, new_task).await?;
+            }
+            StepTaskWrite::Complete {
+                task_id,
+                expected_version,
+                actor,
+            } => {
+                let moved = PgHumanTaskStore::transition_in(
+                    conn,
+                    &step.deployment,
+                    *task_id,
+                    *expected_version,
+                    &crate::stores::TaskOp::Complete {
+                        actor: actor.clone(),
+                    },
+                )
+                .await?;
+                if moved.is_none() {
+                    return Err(PersistenceError::InvalidArgument(format!(
+                        "human_task {task_id} cannot complete inside step for instance {} \
+                         (missing, terminal, or version conflict)",
+                        step.instance_id
+                    )));
+                }
+            }
+            StepTaskWrite::CancelInstance { reason } => {
+                PgHumanTaskStore::cancel_open_for_instance_in(
+                    conn,
+                    &step.deployment,
+                    step.instance_id,
+                    reason,
+                )
+                .await?;
+            }
+            StepTaskWrite::CancelNode {
+                node_id,
+                activity_instance_id,
+                reason,
+            } => {
+                PgHumanTaskStore::cancel_open_for_node_in(
+                    conn,
+                    &step.deployment,
+                    step.instance_id,
+                    node_id,
+                    activity_instance_id.as_deref(),
+                    reason,
+                )
+                .await?;
+            }
+        }
     }
 
     for entry in &step.outbox {

@@ -28,7 +28,7 @@ use sutra_feel::FeelValue;
 use crate::ack::DeferredAckRegistry;
 use crate::bridge::{
     auth_ref_to_json, cloud_event_to_json, new_uuid, AliasRecord, InstanceBridge,
-    InstanceClaimOutcome, OutboxEmission, SuspendedInstance, TimerWaitRecord,
+    InstanceClaimOutcome, OutboxEmission, PendingHumanTask, SuspendedInstance, TimerWaitRecord,
 };
 use crate::capacity::{
     CallSelector, CapacityPoolStore, SlotAcquisition, SlotDirection, SlotRequest,
@@ -2262,6 +2262,7 @@ impl ChannelEngine {
                 fresh_waits,
                 activation_seq,
                 wait_activity,
+                pending_tasks,
             } => {
                 // Respond-and-continue: when the pass parked at a `<q:reply continue>`
                 // service task, flush the produced reply to the caller NOW. Built BEFORE the park
@@ -2324,6 +2325,7 @@ impl ChannelEngine {
                                 retry_backoff: retry_backoff.clone(),
                                 activation_seq,
                                 wait_activity: wait_activity.clone(),
+                                pending_tasks: pending_tasks.clone(),
                                 pending_timers: timer_waits.clone(),
                                 emissions: Vec::new(),
                                 alias_rows: alias_rows.iter().map(|r| r.record.clone()).collect(),
@@ -2389,6 +2391,7 @@ impl ChannelEngine {
                     // authoritative from the pass (a first pass seeds both at zero).
                     activation_seq,
                     wait_activity,
+                    pending_tasks: pending_human_tasks(&pending_tasks, &binding.labels()),
                     // `on_instance_suspended` has fired synchronously on this thread; the
                     // listener's per-instance seq is now the high-water to persist.
                     audit_seq: self.take_audit_seq(&instance_id),
@@ -3702,6 +3705,7 @@ impl ChannelEngine {
                 fresh_waits,
                 activation_seq,
                 wait_activity,
+                pending_tasks,
             } => {
                 // The re-park step carries the emissions collected up to this
                 // quiescent point.
@@ -3751,6 +3755,7 @@ impl ChannelEngine {
                                     fresh_waits,
                                     activation_seq,
                                     wait_activity,
+                                    pending_tasks,
                                     relay_alias,
                                 },
                             );
@@ -3788,6 +3793,7 @@ impl ChannelEngine {
                         .map_err(Refused)?,
                     None => None,
                 };
+                let pending_task_rows = pending_human_tasks(&pending_tasks, &labels);
                 let emissions = to_outbox_emissions(drained, labels, traceparent);
                 let pv = persisted_variables(
                     &process.declared_variables,
@@ -3822,6 +3828,7 @@ impl ChannelEngine {
                     // pass, seeded from `prior_snapshot` at its start.
                     activation_seq,
                     wait_activity,
+                    pending_tasks: pending_task_rows,
                     // Preserve the ORIGINAL keyId (the migration-stable tenant anchor) the
                     // instance was first parked under; the resume path has no channel binding, so
                     // it flows from the loaded prior snapshot (stable across re-parks).
@@ -5432,6 +5439,7 @@ impl ChannelEngine {
                 fresh_waits,
                 activation_seq,
                 wait_activity,
+                pending_tasks,
                 ..
             } => {
                 chain.waiting_nodes = waiting_nodes;
@@ -5452,6 +5460,7 @@ impl ChannelEngine {
                 chain.retry_backoff = retry_backoff;
                 chain.activation_seq = activation_seq;
                 chain.wait_activity = wait_activity;
+                chain.pending_tasks.extend(pending_tasks);
                 chain.pending_timers.extend(timer_waits);
                 chain.audit_seq = chain.audit_seq.max(self.take_audit_seq(&chain.instance_id));
                 // Respond-and-continue reached mid-chain: the caller is still waiting on the
@@ -5655,6 +5664,7 @@ impl ChannelEngine {
             retry_backoff: chain.retry_backoff.clone(),
             activation_seq: chain.activation_seq,
             wait_activity: chain.wait_activity.clone(),
+            pending_tasks: pending_human_tasks(&chain.pending_tasks, &chain.labels()),
             // The chain's own high-water (taken at its last quiescent point) or what the
             // listener still holds, whichever is later.
             audit_seq: chain.audit_seq.max(self.take_audit_seq(&chain.instance_id)),
@@ -6099,6 +6109,7 @@ impl ChannelEngine {
             retry_backoff: pass.retry_backoff,
             activation_seq: pass.activation_seq,
             wait_activity: pass.wait_activity,
+            pending_tasks: pass.pending_tasks,
             pending_timers: pass.timer_waits,
             emissions: Vec::new(),
             alias_rows: Vec::new(),
@@ -6702,6 +6713,9 @@ pub struct InlineChain {
     activation_seq: u64,
     /// The wait→`activity_instance_id` bindings the chain's passes reached.
     wait_activity: BTreeMap<String, String>,
+    /// Managed `<q:task>` parks the chain's passes emitted (SF03-A) — accumulated across
+    /// passes like `fresh_waits`, mapped to `PendingHumanTask` at the durable park.
+    pending_tasks: Vec<sutra_executor::PendingTask>,
     /// Every timer row still pending (fresh rows of each pass, minus those a resume resolved).
     pending_timers: Vec<TimerWait>,
     /// Emissions that are not synchronous requests — committed with the chain's last step.
@@ -6777,6 +6791,7 @@ struct StoredPass {
     retry_backoff: BTreeMap<String, String>,
     activation_seq: u64,
     wait_activity: BTreeMap<String, String>,
+    pending_tasks: Vec<sutra_executor::PendingTask>,
     fresh_waits: Vec<String>,
     relay_alias: Option<(String, String)>,
 }
@@ -7368,6 +7383,32 @@ fn evaluated_alias(alias: &AliasBinding, value: &FeelValue) -> EvaluatedAlias {
 /// the inbound `traceparent` (when the client sent one — [`inbound_traceparent`])
 /// persists for the delivery-span bridge. Timer-fire steps run outside any
 /// channel binding: labels ride empty, no traceparent.
+/// Executor [`sutra_executor::PendingTask`]s → bridge [`PendingHumanTask`]s, stamping the
+/// deployment's package labels (`tenant` / `version`) the executor never sees (SF03-A).
+fn pending_human_tasks(
+    tasks: &[sutra_executor::PendingTask],
+    labels: &BTreeMap<String, String>,
+) -> Vec<PendingHumanTask> {
+    let tenant = labels.get("tenant").cloned().unwrap_or_default();
+    let process_version = labels.get("version").cloned().unwrap_or_default();
+    tasks
+        .iter()
+        .map(|t| PendingHumanTask {
+            node_id: t.node_id.clone(),
+            name: t.name.clone(),
+            activity_instance_id: t.activity_instance_id.clone(),
+            assignee: t.assignee.clone(),
+            candidate_users: t.candidate_users.clone(),
+            candidate_groups: t.candidate_groups.clone(),
+            priority: t.priority,
+            due_date: t.due_date.clone(),
+            follow_up_date: t.follow_up_date.clone(),
+            tenant: tenant.clone(),
+            process_version: process_version.clone(),
+        })
+        .collect()
+}
+
 fn to_outbox_emissions(
     emissions: Vec<sutra_executor::Emission>,
     labels: BTreeMap<String, String>,

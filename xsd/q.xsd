@@ -970,6 +970,44 @@
     <xsd:attribute name="flows" type="xsd:string" use="required"/>
   </xsd:complexType>
 
+  <!-- ===================== Managed human task (SF03) ===================== -->
+
+  <xsd:element name="task" type="q:TaskType">
+    <xsd:annotation>
+      <xsd:documentation>
+        The managed human-task binding on a &lt;bpmn:userTask&gt; (SF03-A;
+        docs/SF03-HUMAN-TASK-ADR.md). When present, parking at the userTask creates a durable
+        human_task row in the SAME step commit as the token snapshot, and ONLY the task API
+        (claim / assign / delegate / resolve / complete) may finish it — an inbound channel
+        message can never satisfy it, so &lt;q:task&gt; and &lt;q:source&gt; on the same
+        userTask is a load error (SUTRA.CONFIG.BPMN.TASK.SOURCE_CONFLICT). A userTask whose
+        &lt;q:task&gt; names no @assignee, @candidateUsers and no @candidateGroups is a load
+        error too (SUTRA.CONFIG.BPMN.TASK.NO_CANDIDATES): nobody could ever claim it.
+
+        Every attribute is optional and its value is either a literal or a ${feel} expression
+        evaluated ONCE against the instance variables when the task is created. @assignee is a
+        single user; @candidateUsers / @candidateGroups are comma-separated lists whose items
+        may each be a literal or an expression (an expression evaluating to a list expands).
+        @priority is an integer 0–100 (default 50). @dueDate / @followUpDate are RFC 3339
+        timestamps or expressions resolving to one. &lt;q:task&gt; inside an embedded/
+        transaction/ad-hoc/event sub-process, on a looped userTask, or more than once on one
+        node is a load error (SUTRA.CONFIG.BPMN.TASK.NOT_APPLICABLE / .INVALID).
+
+        Semver-minor addition to the q: vocabulary: a package that omits it keeps the
+        channel-driven userTask behaviour unchanged.
+      </xsd:documentation>
+    </xsd:annotation>
+  </xsd:element>
+
+  <xsd:complexType name="TaskType">
+    <xsd:attribute name="assignee" type="xsd:string"/>
+    <xsd:attribute name="candidateUsers" type="xsd:string"/>
+    <xsd:attribute name="candidateGroups" type="xsd:string"/>
+    <xsd:attribute name="priority" type="xsd:string"/>
+    <xsd:attribute name="dueDate" type="xsd:string"/>
+    <xsd:attribute name="followUpDate" type="xsd:string"/>
+  </xsd:complexType>
+
   <!-- ===================== Attributes on BPMN elements ===================== -->
 
   <xsd:attribute name="stream" type="xsd:boolean" default="false">

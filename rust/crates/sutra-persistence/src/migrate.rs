@@ -485,15 +485,15 @@ mod tests {
 
         // The full shipped set: alias V1xx, audit V2xx, inbox V3xx, instance V4xx,
         // lease V5xx, outbox V6xx, channel V7xx, waitstate V8xx, deploy V10xx, subject V11xx,
-        // incident/dead-letter V12xx, crypto/data-key V13xx. No V9xx: coverage is not an
-        // engine-database subsystem any more (§7) — its DDL ships with `sutra-datastore` and is
-        // applied to the store the deployment declares.
+        // incident/dead-letter V12xx, crypto/data-key V13xx, human-task V15xx. No V9xx/V14xx:
+        // coverage is not an engine-database subsystem any more (§7) — its DDL ships with
+        // `sutra-datastore` and is applied to the store the deployment declares.
         assert_eq!(
             versions,
             vec![
                 101, 201, 202, 203, 204, 205, 206, 207, 301, 304, 305, 306, 401, 402, 403, 404,
                 501, 601, 602, 603, 604, 605, 606, 701, 702, 801, 802, 1001, 1002, 1003, 1101,
-                1201, 1202, 1301
+                1201, 1202, 1301, 1501
             ]
         );
         assert_eq!(scripts[0].description, "alias_index");

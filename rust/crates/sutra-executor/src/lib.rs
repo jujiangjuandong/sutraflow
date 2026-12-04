@@ -44,7 +44,7 @@ pub use emission::{CollectingSink, Emission, EmissionKind, EmissionSink};
 pub use error::ExecError;
 pub use executor::{
     channel_call_failure_is_caught, ExecResult, MessageDecodeFailure, MessageDecodeFailureKind,
-    MessageDecodeOutcome, MessageDecodeSeam, OutboundSealRequest, OutboundSealSeam,
+    MessageDecodeOutcome, MessageDecodeSeam, OutboundSealRequest, OutboundSealSeam, PendingTask,
     StatefulExecResult, TimerWait, TokenExecutor, CALL_FAILURE_VARIABLE,
 };
 pub use listener::{TimerEvent, TimerFire};
