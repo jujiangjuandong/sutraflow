@@ -141,7 +141,7 @@ impl AdminKeyGate {
 }
 
 /// Strip a leading case-insensitive `Bearer ` scheme (RFC 6750), returning the token.
-fn strip_bearer_prefix(value: &str) -> &str {
+pub(crate) fn strip_bearer_prefix(value: &str) -> &str {
     let prefix = "Bearer ";
     if value.len() >= prefix.len() && value[..prefix.len()].eq_ignore_ascii_case(prefix) {
         value[prefix.len()..].trim()
@@ -266,7 +266,7 @@ enum JwksSource {
 }
 
 /// The outcome of authorizing one request — mapped to the HTTP response by the middleware.
-enum AdminDecision {
+pub(crate) enum AdminDecision {
     Authorized,
     /// No usable identity — `401` (missing/malformed token, unknown key, bad signature/iss/aud/exp).
     Unauthenticated(&'static str),
@@ -354,6 +354,54 @@ impl OidcVerifier {
             AdminDecision::Authorized
         } else {
             AdminDecision::Forbidden
+        }
+    }
+
+    /// Verify one bearer token and return its CLAIMS — the identity-bearing variant of
+    /// [`Self::authorize`] for surfaces (the task API, SF03-B/C) that authenticate any
+    /// valid token from the issuer and authorize per-resource instead of by a fixed role.
+    /// Same signature/iss/aud/exp/JWKS checks; the admin-scope check is NOT applied.
+    pub(crate) async fn verify_claims(
+        &self,
+        token: &str,
+    ) -> Result<serde_json::Value, AdminDecision> {
+        let header = match decode_header(token) {
+            Ok(h) => h,
+            Err(_) => return Err(AdminDecision::Unauthenticated("malformed JWT header")),
+        };
+        if !ASYMMETRIC_ALGS.contains(&header.alg) {
+            return Err(AdminDecision::Unauthenticated(
+                "unsupported (non-asymmetric) token algorithm",
+            ));
+        }
+        let jwk = match self.jwks.find_key(header.kid.as_deref()).await {
+            Ok(Some(jwk)) => jwk,
+            Ok(None) => {
+                return Err(AdminDecision::Unauthenticated(
+                    "no JWKS key matches the token 'kid'",
+                ))
+            }
+            Err(e) => {
+                warn!(error = %e, "admin JWKS resolution failed");
+                return Err(AdminDecision::Unauthenticated(
+                    "signing keys (JWKS) are unavailable",
+                ));
+            }
+        };
+        let key = match DecodingKey::from_jwk(&jwk) {
+            Ok(k) => k,
+            Err(_) => {
+                return Err(AdminDecision::Unauthenticated("unusable JWKS key"));
+            }
+        };
+        let mut validation = Validation::new(header.alg);
+        validation.set_issuer(&[self.issuer.as_str()]);
+        validation.set_audience(&[self.audience.as_str()]);
+        match decode::<serde_json::Value>(token, &key, &validation) {
+            Ok(d) => Ok(d.claims),
+            Err(_) => Err(AdminDecision::Unauthenticated(
+                "token rejected (signature / issuer / audience / expiry)",
+            )),
         }
     }
 

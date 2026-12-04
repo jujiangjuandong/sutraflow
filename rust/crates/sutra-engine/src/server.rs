@@ -943,7 +943,22 @@ pub async fn serve(config: EngineConfig) -> Result<RunningEngine, Box<dyn std::e
         .merge(crate::external_task::external_task_routes(external_tasks))
         // The OIDC-gated administrative surface (deployments + instances read/control),
         // its own sub-router carrying the bearer-JWT layer so it never loosens the platform routes.
-        .merge(crate::admin::admin_router(state, admin_gate))
+        .merge(crate::admin::admin_router(
+            state.clone(),
+            admin_gate.clone(),
+        ))
+        // The managed human-task API (SF03-B/C): same credentials as /admin/*, per-task
+        // authorization instead of the admin role. Mounted only when the engine pool
+        // exists — a persistence-less engine has no task store to serve.
+        .merge(if state.pool.is_some() {
+            crate::tasks::task_router(
+                state.pool.clone().expect("checked is_some"),
+                state.engine.clone(),
+                crate::tasks::TaskGate::from_admin_gate(&admin_gate),
+            )
+        } else {
+            Router::new()
+        })
         .merge(channel_routes);
 
     let listener = TcpListener::bind(("0.0.0.0", config.http_port)).await?;
@@ -1785,6 +1800,28 @@ pub const PLATFORM_ROUTES: &[(&str, &str)] = &[
     ("GET", "/admin/dead-letters"),
     ("GET", "/admin/dead-letters/{id}"),
     ("POST", "/admin/dead-letters/{id}/replay"),
+    // The managed human-task API (SF03-B/C): deployment-scoped, per-task authorization —
+    // the same credentials as /admin/* but NOT the admin role. Handlers in
+    // [`crate::tasks`]; identity comes only from the verified token's claims.
+    ("GET", "/deployments/{deployment}/tasks"),
+    ("GET", "/deployments/{deployment}/tasks/{task_id}"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/claim"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/unclaim"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/assign"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/delegate"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/resolve"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/complete"),
+    ("GET", "/deployments/{deployment}/tasks/{task_id}/history"),
+    ("GET", "/deployments/{deployment}/tasks/{task_id}/comments"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/comments"),
+    (
+        "GET",
+        "/deployments/{deployment}/tasks/{task_id}/identity-links",
+    ),
+    (
+        "POST",
+        "/deployments/{deployment}/tasks/{task_id}/identity-links",
+    ),
 ];
 
 /// The redaction placeholder substituted for every `@sensitive` variable value in the

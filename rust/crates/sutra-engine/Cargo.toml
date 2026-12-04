@@ -58,11 +58,14 @@ sutra-srl = { path = "../sutra-srl" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
 # Exact decimal sums of a data-store key query (already a workspace dependency of the executor).
 bigdecimal = { workspace = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
+# Self-registered TaskIdentityProviderEntry submissions (SF03-C IdP SPI).
+inventory = "0.3"
 quick-xml = { workspace = true }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }
-time = { workspace = true }
-uuid = { version = "1", features = ["v4"] }
+time = { workspace = true, features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 # The async DataStore/CoverageStore adapters over the sutra_datastore dialect stores.
 async-trait = { workspace = true }

@@ -1,0 +1,849 @@
+//! The managed human-task API (`/deployments/{id}/tasks/*`, SF03-B/C —
+//! `docs/SF03-HUMAN-TASK-ADR.md`).
+//!
+//! Every route is deployment-scoped because the store is: `human_task` rows are
+//! deployment-RLS'd, so the deployment id is part of the path, never a filter the
+//! caller can widen.
+//!
+//! ## Identity and authorization (SF03-C)
+//!
+//! The caller's identity comes ONLY from the verified bearer token's claims — never
+//! from the request body (an `actor`/`assignee` body field can name the TARGET of an
+//! assign/delegate, but the ACTOR is always the token's `sub`). Authentication reuses
+//! the admin surface's OIDC configuration (`sutra.admin.oidc.*`): any valid token from
+//! the issuer is accepted here — the `sutra-admin` scope is NOT required, because task
+//! workers are not administrators. Authorization is per-task:
+//!
+//! * **Tenant** — `task.tenant_id` must equal the principal's tenant claim; a principal
+//!   with no tenant claim sees only tasks whose tenant is empty (none in practice), so
+//!   the default is deny. `DevOpen` (dev-only posture) gets an unrestricted synthetic
+//!   principal.
+//! * **Read** (get/list/history/comments/links) — any principal of the task's tenant.
+//! * **Claim** — the principal must be reachable: `candidate_users` member, or member
+//!   of a `candidate_groups` entry (via the [`TaskIdentityProvider`]), or already the
+//!   assignee. Two concurrent claims serialize on the row's `FOR UPDATE` + version
+//!   guard — exactly one wins (HT04).
+//! * **Complete** — only the CURRENT assignee (the delegate while a delegation is in
+//!   flight; the owner must [`resolve`](Self::op_resolve) first). The flip and the
+//!   flow resume are one step commit (HT14); a repeated complete fails closed (HT07).
+//! * **Unclaim / assign / delegate / resolve** — the current assignee (or, on an
+//!   unassigned OPEN task, an eligible candidate claiming via `assign`).
+//!
+//! ## Identity Provider SPI
+//!
+//! [`TaskIdentityProvider`] is the seam an external platform implements (user identity,
+//! group membership, role mapping, tenant context). Providers `inventory::submit!` a
+//! [`TaskIdentityProviderEntry`]; the FIRST registered provider wins, else the built-in
+//! [`ClaimsIdentityProvider`] reads `sub`/`groups`/`tenant`-family claims. The engine
+//! core names no vendor.
+
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sutra_channels::dispatch::TaskResumeRequest;
+use sutra_persistence::scope::begin_deployment_tx;
+use sutra_persistence::stores::{
+    HumanTaskFilter, HumanTaskRow, PgHumanTaskStore, TaskOp, TASK_ASSIGNED, TASK_CANCELLED,
+    TASK_COMPLETED, TASK_OPEN,
+};
+use sutra_persistence::{DeploymentId as PersistDeploymentId, PersistenceError};
+use uuid::Uuid;
+
+use crate::admin::{strip_bearer_prefix, AdminDecision, AdminGate, OidcVerifier};
+
+// ===== Identity Provider SPI =====
+
+/// The resolved caller identity — built ONLY from verified token claims by the active
+/// [`TaskIdentityProvider`]. `tenant_id = None` means "no tenant context": the service
+/// then matches only tasks with an empty tenant (deny-by-default for real deployments).
+#[derive(Debug, Clone)]
+pub struct TaskPrincipal {
+    /// The caller's user id (the token's `sub` under the default provider).
+    pub user_id: String,
+    pub display_name: Option<String>,
+    /// The caller's group memberships, for `candidate_groups` authorization.
+    pub groups: Vec<String>,
+    pub tenant_id: Option<String>,
+}
+
+/// The Identity Provider SPI (SF03-C): how verified token claims become a
+/// [`TaskPrincipal`] and how group membership is answered. External platforms
+/// implement this and `inventory::submit!` a [`TaskIdentityProviderEntry`]; the first
+/// registered provider is used, else [`ClaimsIdentityProvider`].
+#[async_trait::async_trait]
+pub trait TaskIdentityProvider: Send + Sync {
+    /// Build the principal from the verified JWT claims.
+    async fn principal(&self, claims: &Value) -> Result<TaskPrincipal, String>;
+    /// Whether `principal` belongs to `group`. Default: the principal's own group set —
+    /// providers backed by a live directory override this.
+    async fn in_group(&self, principal: &TaskPrincipal, group: &str) -> bool {
+        principal.groups.iter().any(|g| g == group)
+    }
+}
+
+/// The self-registration record an external IdP `inventory::submit!`s.
+pub struct TaskIdentityProviderEntry {
+    pub name: &'static str,
+    pub build: fn() -> Arc<dyn TaskIdentityProvider>,
+}
+
+inventory::collect!(TaskIdentityProviderEntry);
+
+/// The built-in provider: claims-only. `sub` → user; `groups` (JSON array or
+/// space-delimited string) → groups; `tenant`/`tenant_id`/`org_id` → tenant;
+/// `name`/`preferred_username`/`email` → display.
+pub struct ClaimsIdentityProvider;
+
+#[async_trait::async_trait]
+impl TaskIdentityProvider for ClaimsIdentityProvider {
+    async fn principal(&self, claims: &Value) -> Result<TaskPrincipal, String> {
+        let user_id = claims
+            .get("sub")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "token carries no 'sub' claim".to_string())?
+            .to_string();
+        let groups = match claims.get("groups") {
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+            Some(Value::String(s)) => s.split_whitespace().map(str::to_string).collect(),
+            _ => Vec::new(),
+        };
+        let tenant_id = ["tenant", "tenant_id", "org_id"]
+            .iter()
+            .find_map(|k| claims.get(*k).and_then(Value::as_str))
+            .map(str::to_string);
+        let display_name = ["name", "preferred_username", "email"]
+            .iter()
+            .find_map(|k| claims.get(*k).and_then(Value::as_str))
+            .map(str::to_string);
+        Ok(TaskPrincipal {
+            user_id,
+            display_name,
+            groups,
+            tenant_id,
+        })
+    }
+}
+
+/// The active provider: first `inventory` submission wins, else claims-only.
+pub fn identity_provider() -> Arc<dyn TaskIdentityProvider> {
+    inventory::iter::<TaskIdentityProviderEntry>()
+        .next()
+        .map(|e| (e.build)())
+        .unwrap_or_else(|| Arc::new(ClaimsIdentityProvider))
+}
+
+// ===== Gate =====
+
+/// The task API's auth posture — resolved from the SAME `sutra.admin.*` config as the
+/// admin surface, minus the admin-role requirement. `ApiKey` is rejected outright: a
+/// static secret carries no per-caller identity, and every task op needs one.
+#[derive(Clone)]
+pub(crate) enum TaskGate {
+    /// `sutra.admin.oidc.dev-disabled=true` — synthetic dev principal (dev only).
+    DevOpen,
+    /// No usable auth config — every request fails closed (503).
+    Unconfigured,
+    /// Static-secret admin auth — carries no identity; tasks refuse it (403).
+    ApiKey,
+    /// Bearer JWT verified against the admin OIDC config; claims → principal.
+    Oidc(Arc<OidcVerifier>),
+}
+
+impl TaskGate {
+    pub(crate) fn from_admin_gate(gate: &AdminGate) -> TaskGate {
+        match gate {
+            AdminGate::DevOpen => TaskGate::DevOpen,
+            AdminGate::Unconfigured => TaskGate::Unconfigured,
+            AdminGate::ApiKey(_) => TaskGate::ApiKey,
+            AdminGate::Oidc(v) => TaskGate::Oidc(Arc::clone(v)),
+        }
+    }
+
+    /// Resolve the request's principal, or the HTTP error to return.
+    async fn principal(&self, headers: &HeaderMap) -> Result<TaskPrincipal, Response> {
+        match self {
+            TaskGate::DevOpen => Ok(TaskPrincipal {
+                user_id: "dev".to_string(),
+                display_name: Some("dev-open".to_string()),
+                groups: Vec::new(),
+                // Dev posture is unrestricted (dev/compose only — logged loudly at boot).
+                tenant_id: None,
+            }),
+            TaskGate::Unconfigured => Err(err_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "task API is unconfigured (no sutra.admin.auth.*/oidc.* auth)",
+            )),
+            TaskGate::ApiKey => Err(err_response(
+                StatusCode::FORBIDDEN,
+                "the task API requires an identity-bearing credential (OIDC bearer); \
+                 the static admin key carries no caller identity",
+            )),
+            TaskGate::Oidc(verifier) => {
+                let Some(token) = bearer_token(headers) else {
+                    return Err(err_response(
+                        StatusCode::UNAUTHORIZED,
+                        "missing bearer token",
+                    ));
+                };
+                let claims = verifier.verify_claims(token).await.map_err(|d| match d {
+                    AdminDecision::Unauthenticated(m) => err_response(StatusCode::UNAUTHORIZED, m),
+                    _ => err_response(StatusCode::FORBIDDEN, "forbidden"),
+                })?;
+                identity_provider()
+                    .principal(&claims)
+                    .await
+                    .map_err(|m| err_response(StatusCode::UNAUTHORIZED, &m))
+            }
+        }
+    }
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(strip_bearer_prefix)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+}
+
+// ===== Service =====
+
+struct TaskService {
+    pool: sqlx::PgPool,
+    engine: Option<sutra_channels::EngineHandle>,
+    gate: TaskGate,
+    idp: Arc<dyn TaskIdentityProvider>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ListQuery {
+    /// `todo` (OPEN+ASSIGNED, default) | `done` (COMPLETED+CANCELLED) | `all`.
+    status: Option<String>,
+    /// `mine` (assignee/owner = caller) | `candidates` (caller may claim) — combinable
+    /// with `status`; default for `todo` is candidates+mine visibility is tenant-wide.
+    view: Option<String>,
+    node_id: Option<String>,
+    instance_id: Option<String>,
+    name_contains: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AssigneeBody {
+    assignee: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CommentBody {
+    body: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct LinkBody {
+    kind: String,
+    value: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompleteBody {
+    /// The task row's `version` the caller read — the optimistic-concurrency fence.
+    version: Option<i32>,
+}
+
+fn err_response(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}
+
+fn store_err(e: &PersistenceError) -> Response {
+    match e {
+        PersistenceError::InvalidArgument(m) => err_response(StatusCode::BAD_REQUEST, m),
+        _ => err_response(StatusCode::INTERNAL_SERVER_ERROR, "task store failure"),
+    }
+}
+
+impl TaskService {
+    /// The tenant scope a principal may see: its tenant claim, or unrestricted under
+    /// `DevOpen` (tenant_id None + dev posture — the only None-tenant principal).
+    fn tenant_matches(&self, task: &HumanTaskRow, principal: &TaskPrincipal) -> bool {
+        match (&principal.tenant_id, self.gate_devopen()) {
+            (Some(t), _) => task.tenant_id == *t,
+            (None, true) => true,
+            (None, false) => task.tenant_id.is_empty(),
+        }
+    }
+
+    fn gate_devopen(&self) -> bool {
+        matches!(self.gate, TaskGate::DevOpen)
+    }
+
+    /// Candidate eligibility: named user, or member of a candidate group (IdP answer).
+    async fn eligible(&self, task: &HumanTaskRow, principal: &TaskPrincipal) -> bool {
+        if task.candidate_users.iter().any(|u| u == &principal.user_id) {
+            return true;
+        }
+        for g in &task.candidate_groups {
+            if self.idp.in_group(principal, g).await {
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn get_authorized(
+        &self,
+        deployment: &PersistDeploymentId,
+        task_id: Uuid,
+        principal: &TaskPrincipal,
+    ) -> Result<HumanTaskRow, Response> {
+        let store = PgHumanTaskStore::new(self.pool.clone());
+        let task = store
+            .get(deployment, task_id)
+            .await
+            .map_err(|e| store_err(&e))?
+            .ok_or_else(|| err_response(StatusCode::NOT_FOUND, "task not found"))?;
+        // Cross-tenant reads answer 404, not 403 — existence is not leaked (HT11).
+        if !self.tenant_matches(&task, principal) {
+            return Err(err_response(StatusCode::NOT_FOUND, "task not found"));
+        }
+        Ok(task)
+    }
+
+    async fn transition(
+        &self,
+        deployment: &PersistDeploymentId,
+        task_id: Uuid,
+        expected_version: Option<i32>,
+        op: TaskOp,
+    ) -> Result<sutra_persistence::stores::TaskTransition, Response> {
+        let mut tx = begin_deployment_tx(&self.pool, deployment)
+            .await
+            .map_err(|e| store_err(&e))?;
+        let out =
+            PgHumanTaskStore::transition_in(&mut tx, deployment, task_id, expected_version, &op)
+                .await
+                .map_err(|e| store_err(&e))?;
+        tx.commit()
+            .await
+            .map_err(|_| err_response(StatusCode::INTERNAL_SERVER_ERROR, "task store failure"))?;
+        out.ok_or_else(|| {
+            err_response(
+                StatusCode::CONFLICT,
+                "task state does not admit this operation (illegal source state or stale version)",
+            )
+        })
+    }
+}
+
+// ===== Handlers =====
+
+async fn authenticate(
+    State(service): State<Arc<TaskService>>,
+    headers: HeaderMap,
+) -> Result<TaskPrincipal, Response> {
+    service.gate.principal(&headers).await
+}
+
+async fn list_tasks(
+    State(service): State<Arc<TaskService>>,
+    Path(deployment): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<ListQuery>,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = PersistDeploymentId::new(deployment)
+        .map_err(|e| err_response(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    let statuses = match q.status.as_deref().unwrap_or("todo") {
+        "todo" => vec![TASK_OPEN.to_string(), TASK_ASSIGNED.to_string()],
+        "done" => vec![TASK_COMPLETED.to_string(), TASK_CANCELLED.to_string()],
+        "all" => vec![],
+        other => {
+            return Err(err_response(
+                StatusCode::BAD_REQUEST,
+                &format!("unknown status filter '{other}' (todo|done|all)"),
+            ))
+        }
+    };
+    let mut filter = HumanTaskFilter {
+        tenant_id: principal.tenant_id.clone().or_else(|| {
+            // DevOpen's unrestricted principal: no tenant predicate at all.
+            service
+                .gate_devopen()
+                .then(String::new)
+                .map(|_| String::new())
+        }),
+        statuses,
+        node_id: q.node_id,
+        instance_id: q.instance_id.and_then(|s| Uuid::parse_str(&s).ok()),
+        name_contains: q.name_contains,
+        ..Default::default()
+    };
+    // DevOpen: leave tenant_id None ⇒ no tenant predicate (unrestricted dev posture).
+    if service.gate_devopen() {
+        filter.tenant_id = None;
+    }
+    match q.view.as_deref() {
+        Some("mine") => filter.involved_user = Some(principal.user_id.clone()),
+        Some("candidates") => {
+            filter.candidate_user = Some(principal.user_id.clone());
+            filter.candidate_groups = principal.groups.clone();
+        }
+        None => {}
+        Some(other) => {
+            return Err(err_response(
+                StatusCode::BAD_REQUEST,
+                &format!("unknown view '{other}' (mine|candidates)"),
+            ))
+        }
+    }
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let store = PgHumanTaskStore::new(service.pool.clone());
+    let (rows, total) = tokio::try_join!(
+        store.list_page(&dep, &filter, limit, offset),
+        store.count_page(&dep, &filter),
+    )
+    .map_err(|e| store_err(&e))?;
+    Ok(Json(json!({
+        "tasks": rows.iter().map(task_json).collect::<Vec<_>>(),
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }))
+    .into_response())
+}
+
+fn task_json(t: &HumanTaskRow) -> Value {
+    json!({
+        "taskId": t.task_id,
+        "deployment": t.deployment.as_str(),
+        "tenantId": t.tenant_id,
+        "instanceId": t.instance_id,
+        "processId": t.process_id,
+        "processVersion": t.process_version,
+        "nodeId": t.node_id,
+        "activityInstanceId": t.activity_instance_id,
+        "name": t.name,
+        "status": t.status,
+        "assignee": t.assignee,
+        "owner": t.owner,
+        "candidateUsers": t.candidate_users,
+        "candidateGroups": t.candidate_groups,
+        "priority": t.priority,
+        "dueDate": t.due_date,
+        "followUpDate": t.follow_up_date,
+        "version": t.version,
+        "createdAt": t.created_at,
+        "claimedAt": t.claimed_at,
+        "assignedAt": t.assigned_at,
+        "completedAt": t.completed_at,
+        "cancelledAt": t.cancelled_at,
+        "cancelReason": t.cancel_reason,
+    })
+}
+
+async fn get_task(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    let task = service.get_authorized(&dep, id, &principal).await?;
+    Ok(Json(task_json(&task)).into_response())
+}
+
+async fn claim_task(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    let task = service.get_authorized(&dep, id, &principal).await?;
+    if !service.eligible(&task, &principal).await {
+        return Err(err_response(
+            StatusCode::FORBIDDEN,
+            "caller is not an eligible candidate for this task",
+        ));
+    }
+    if task.assignee.as_deref() == Some(principal.user_id.as_str()) {
+        return Err(err_response(
+            StatusCode::CONFLICT,
+            "task is already assigned to you",
+        ));
+    }
+    let t = service
+        .transition(
+            &dep,
+            id,
+            Some(task.version),
+            TaskOp::Claim {
+                assignee: principal.user_id.clone(),
+            },
+        )
+        .await?;
+    Ok(Json(task_json(&t.task)).into_response())
+}
+
+async fn unclaim_task(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    let task = service.get_authorized(&dep, id, &principal).await?;
+    require_assignee(&task, &principal)?;
+    let t = service
+        .transition(&dep, id, Some(task.version), TaskOp::Unclaim)
+        .await?;
+    Ok(Json(task_json(&t.task)).into_response())
+}
+
+async fn assign_task(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<AssigneeBody>,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    let task = service.get_authorized(&dep, id, &principal).await?;
+    // The current processor assigns onward; on an unclaimed OPEN task an eligible
+    // candidate may name the first assignee.
+    let is_processor = task.assignee.as_deref() == Some(principal.user_id.as_str());
+    if !is_processor && (task.status != TASK_OPEN || !service.eligible(&task, &principal).await) {
+        return Err(err_response(
+            StatusCode::FORBIDDEN,
+            "only the current assignee (or an eligible candidate on an open task) may assign",
+        ));
+    }
+    // A transfer BY the current processor carries the previous assignee as owner — the
+    // 原处理人权限撤销 bookkeeping the ADR specifies.
+    let owner = if is_processor && task.assignee.is_some() {
+        task.assignee.clone()
+    } else {
+        None
+    };
+    let t = service
+        .transition(
+            &dep,
+            id,
+            Some(task.version),
+            TaskOp::Assign {
+                assignee: body.assignee,
+                owner,
+            },
+        )
+        .await?;
+    Ok(Json(task_json(&t.task)).into_response())
+}
+
+async fn delegate_task(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<AssigneeBody>,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    let task = service.get_authorized(&dep, id, &principal).await?;
+    require_assignee(&task, &principal)?;
+    let t = service
+        .transition(
+            &dep,
+            id,
+            Some(task.version),
+            TaskOp::Delegate {
+                assignee: body.assignee,
+            },
+        )
+        .await?;
+    Ok(Json(task_json(&t.task)).into_response())
+}
+
+async fn resolve_task(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    let task = service.get_authorized(&dep, id, &principal).await?;
+    // The DELEGATE (current assignee while owner is set) resolves back to the owner.
+    require_assignee(&task, &principal)?;
+    let t = service
+        .transition(&dep, id, Some(task.version), TaskOp::Resolve)
+        .await?;
+    Ok(Json(task_json(&t.task)).into_response())
+}
+
+async fn complete_task(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Option<Json<CompleteBody>>,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    let task = service.get_authorized(&dep, id, &principal).await?;
+    require_assignee(&task, &principal)?;
+    let expected_version = body.and_then(|b| b.0.version).or(Some(task.version));
+    // The resume: task flip + flow advance in ONE commit. The engine handle routes to the
+    // instance's owner shard; a repeated complete finds the terminal row and the step
+    // fails closed (HT07).
+    let Some(engine) = &service.engine else {
+        return Err(err_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no engine handle — task completion cannot resume the instance",
+        ));
+    };
+    let outcome = engine
+        .resume_for_task(TaskResumeRequest {
+            deployment: sutra_executor::DeploymentId::of(dep.as_str())
+                .map_err(|e| err_response(StatusCode::BAD_REQUEST, &e.to_string()))?,
+            instance_id: task.instance_id.to_string(),
+            task_id: task.task_id.to_string(),
+            node_id: task.node_id.clone(),
+            activity_instance_id: Some(task.activity_instance_id.clone()),
+            expected_version,
+            actor: Some(principal.user_id.clone()),
+        })
+        .await
+        .map_err(|d| err_response(StatusCode::CONFLICT, &format!("{}: {}", d.code, d.message)))?;
+    let _ = outcome;
+    // Re-read: the completing commit already flipped the row.
+    let store = PgHumanTaskStore::new(service.pool.clone());
+    let updated = store
+        .get(&dep, id)
+        .await
+        .map_err(|e| store_err(&e))?
+        .ok_or_else(|| err_response(StatusCode::NOT_FOUND, "task not found"))?;
+    Ok(Json(task_json(&updated)).into_response())
+}
+
+#[allow(clippy::result_large_err)] // tiny guard helpers; boxing the error buys nothing here
+fn require_assignee(task: &HumanTaskRow, principal: &TaskPrincipal) -> Result<(), Response> {
+    if task.assignee.as_deref() != Some(principal.user_id.as_str()) {
+        return Err(err_response(
+            StatusCode::FORBIDDEN,
+            "only the current assignee may perform this operation",
+        ));
+    }
+    Ok(())
+}
+
+async fn task_history(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    service.get_authorized(&dep, id, &principal).await?;
+    let store = PgHumanTaskStore::new(service.pool.clone());
+    let rows = store.history(&dep, id).await.map_err(|e| store_err(&e))?;
+    Ok(Json(json!({
+        "history": rows.iter().map(|h| json!({
+            "seq": h.seq,
+            "fromStatus": h.from_status,
+            "toStatus": h.to_status,
+            "actor": h.actor,
+            "detail": h.detail_json,
+            "at": h.at,
+        })).collect::<Vec<_>>()
+    }))
+    .into_response())
+}
+
+async fn list_comments(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    service.get_authorized(&dep, id, &principal).await?;
+    let store = PgHumanTaskStore::new(service.pool.clone());
+    let rows = store.comments(&dep, id).await.map_err(|e| store_err(&e))?;
+    Ok(Json(json!({
+        "comments": rows.iter().map(|c| json!({
+            "seq": c.seq, "author": c.author, "body": c.body, "createdAt": c.created_at,
+        })).collect::<Vec<_>>()
+    }))
+    .into_response())
+}
+
+async fn add_comment(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<CommentBody>,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    service.get_authorized(&dep, id, &principal).await?;
+    if body.body.trim().is_empty() {
+        return Err(err_response(
+            StatusCode::BAD_REQUEST,
+            "comment body is empty",
+        ));
+    }
+    let mut tx = begin_deployment_tx(&service.pool, &dep)
+        .await
+        .map_err(|e| store_err(&e))?;
+    PgHumanTaskStore::add_comment_in(&mut tx, &dep, id, &principal.user_id, body.body.trim())
+        .await
+        .map_err(|e| store_err(&e))?;
+    tx.commit()
+        .await
+        .map_err(|_| err_response(StatusCode::INTERNAL_SERVER_ERROR, "task store failure"))?;
+    Ok(StatusCode::CREATED.into_response())
+}
+
+async fn list_links(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    service.get_authorized(&dep, id, &principal).await?;
+    let store = PgHumanTaskStore::new(service.pool.clone());
+    let rows = store
+        .identity_links(&dep, id)
+        .await
+        .map_err(|e| store_err(&e))?;
+    Ok(Json(json!({
+        "links": rows.iter().map(|l| json!({
+            "seq": l.seq, "kind": l.kind, "value": l.value, "createdAt": l.created_at,
+        })).collect::<Vec<_>>()
+    }))
+    .into_response())
+}
+
+async fn add_link(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<LinkBody>,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    service.get_authorized(&dep, id, &principal).await?;
+    if !matches!(body.kind.as_str(), "USER" | "GROUP") {
+        return Err(err_response(
+            StatusCode::BAD_REQUEST,
+            "identity link kind must be USER or GROUP",
+        ));
+    }
+    if body.value.trim().is_empty() {
+        return Err(err_response(
+            StatusCode::BAD_REQUEST,
+            "identity link value is empty",
+        ));
+    }
+    let mut tx = begin_deployment_tx(&service.pool, &dep)
+        .await
+        .map_err(|e| store_err(&e))?;
+    PgHumanTaskStore::add_identity_link_in(&mut tx, &dep, id, &body.kind, body.value.trim())
+        .await
+        .map_err(|e| store_err(&e))?;
+    tx.commit()
+        .await
+        .map_err(|_| err_response(StatusCode::INTERNAL_SERVER_ERROR, "task store failure"))?;
+    Ok(StatusCode::CREATED.into_response())
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_dep(raw: &str) -> Result<PersistDeploymentId, Response> {
+    PersistDeploymentId::new(raw.to_string())
+        .map_err(|e| err_response(StatusCode::BAD_REQUEST, &e.to_string()))
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_task_id(raw: &str) -> Result<Uuid, Response> {
+    Uuid::parse_str(raw)
+        .map_err(|_| err_response(StatusCode::BAD_REQUEST, "task id must be a UUID"))
+}
+
+/// The task sub-router, mounted by [`crate::server::serve`] when the engine pool exists.
+/// `gate` is derived from the admin gate — same credentials, per-task authorization.
+pub(crate) fn task_router(
+    pool: sqlx::PgPool,
+    engine: Option<sutra_channels::EngineHandle>,
+    gate: TaskGate,
+) -> Router {
+    let service = Arc::new(TaskService {
+        pool,
+        engine,
+        gate,
+        idp: identity_provider(),
+    });
+    Router::new()
+        .route("/deployments/{deployment}/tasks", get(list_tasks))
+        .route("/deployments/{deployment}/tasks/{task_id}", get(get_task))
+        .route(
+            "/deployments/{deployment}/tasks/{task_id}/claim",
+            post(claim_task),
+        )
+        .route(
+            "/deployments/{deployment}/tasks/{task_id}/unclaim",
+            post(unclaim_task),
+        )
+        .route(
+            "/deployments/{deployment}/tasks/{task_id}/assign",
+            post(assign_task),
+        )
+        .route(
+            "/deployments/{deployment}/tasks/{task_id}/delegate",
+            post(delegate_task),
+        )
+        .route(
+            "/deployments/{deployment}/tasks/{task_id}/resolve",
+            post(resolve_task),
+        )
+        .route(
+            "/deployments/{deployment}/tasks/{task_id}/complete",
+            post(complete_task),
+        )
+        .route(
+            "/deployments/{deployment}/tasks/{task_id}/history",
+            get(task_history),
+        )
+        .route(
+            "/deployments/{deployment}/tasks/{task_id}/comments",
+            get(list_comments).post(add_comment),
+        )
+        .route(
+            "/deployments/{deployment}/tasks/{task_id}/identity-links",
+            get(list_links).post(add_link),
+        )
+        .with_state(service)
+}

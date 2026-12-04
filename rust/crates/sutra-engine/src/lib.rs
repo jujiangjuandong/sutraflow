@@ -28,6 +28,7 @@ pub mod server;
 pub mod snapshot_values;
 pub mod stores;
 pub mod sweeper;
+pub mod tasks;
 pub mod test_clock;
 pub mod timer;
 pub mod transport_audit;
