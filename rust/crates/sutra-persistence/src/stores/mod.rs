@@ -52,6 +52,7 @@ pub use endpoint_holder::{
 };
 pub use external_task::{ExternalTaskRow, ExternalTaskStore, PgExternalTaskStore};
 pub use human_task::{
+    HumanTaskCommentRow, HumanTaskFilter, HumanTaskHistoryRow, HumanTaskIdentityLinkRow,
     HumanTaskRow, NewHumanTask, PgHumanTaskStore, TaskOp, TaskTransition, TASK_ASSIGNED,
     TASK_CANCELLED, TASK_COMPLETED, TASK_OPEN,
 };

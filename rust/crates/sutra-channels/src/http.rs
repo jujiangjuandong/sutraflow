@@ -97,6 +97,15 @@ enum EngineRequest {
         resolved: Box<crate::dispatch::ResolvedResume>,
         respond: tokio::sync::oneshot::Sender<Result<DispatchOutcome, Diagnostic>>,
     },
+    /// A managed human-task completion resume, sent by the task API's caller task onto the
+    /// instance's OWNER shard — the same at-most-one-hop discipline as `ResumeResolved`:
+    /// the request is already fully resolved (task row → node/activity identity), so the
+    /// owner shard re-runs only the race-safe tail (claim → load → guards → pin → resume →
+    /// atomic task flip + step commit). SF03-B.
+    ResumeForTask {
+        request: Box<crate::dispatch::TaskResumeRequest>,
+        respond: tokio::sync::oneshot::Sender<Result<DispatchOutcome, Diagnostic>>,
+    },
     /// One answer of a synchronous-call chain, posted by the router-side task that made the
     /// call back to the lane that started the chain. Answers are posted one at a time, so a
     /// chain's resumes are serial however many of its calls are in flight.
@@ -696,6 +705,27 @@ impl EngineHandle {
         }
     }
 
+    /// Complete a managed human task and resume its instance on the owner shard, awaiting
+    /// the outcome (SF03-B). A synchronous-call chain the resume reaches is driven here
+    /// exactly like a relay handoff's.
+    pub async fn resume_for_task(
+        &self,
+        request: crate::dispatch::TaskResumeRequest,
+    ) -> Result<DispatchOutcome, Diagnostic> {
+        let (respond, rx) = tokio::sync::oneshot::channel();
+        self.shard_for_instance(&request.instance_id)
+            .send_priority(EngineRequest::ResumeForTask {
+                request: Box::new(request),
+                respond,
+            })?;
+        match rx.await.map_err(|_| engine_gone())?? {
+            DispatchOutcome::InlineCalls(handoff) => {
+                self.drive_inline_chain(handoff, None).await.outcome
+            }
+            outcome => Ok(outcome),
+        }
+    }
+
     /// Apply a prepared mutation on EVERY shard's actor thread — the control-plane
     /// fan-out of the activation swap (execution scale-out §5.1). `lane_apply` is called
     /// once per lane, ON THIS caller task, to mint that lane's closure (a whole-engine
@@ -956,6 +986,13 @@ where
                                 lane_metrics.dispatched();
                                 let outcome =
                                     catch_actor_panic(engine.resume_resolved(&resolved)).await;
+                                audit_ok = outcome.is_ok();
+                                let _ = respond.send(outcome);
+                            }
+                            EngineRequest::ResumeForTask { request, respond } => {
+                                lane_metrics.dispatched();
+                                let outcome =
+                                    catch_actor_panic(engine.resume_for_task(&request)).await;
                                 audit_ok = outcome.is_ok();
                                 let _ = respond.send(outcome);
                             }

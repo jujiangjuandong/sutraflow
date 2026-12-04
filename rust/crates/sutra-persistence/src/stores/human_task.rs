@@ -544,3 +544,353 @@ impl PgHumanTaskStore {
         Ok(cancelled)
     }
 }
+
+// ===== SF03-B: query surface — todo/done lists, history, comments, identity links =====
+
+/// Filters for [`PgHumanTaskStore::list_page`]. Every field is optional; the tenant scope is
+/// always applied (cross-tenant reads are impossible by construction — HT11).
+#[derive(Debug, Clone, Default)]
+pub struct HumanTaskFilter {
+    /// Restrict to one tenant (the API always sets it from the caller's identity).
+    pub tenant_id: Option<String>,
+    /// Status set (`OPEN`, `ASSIGNED`, `COMPLETED`, `CANCELLED`); empty = all.
+    pub statuses: Vec<String>,
+    /// Tasks whose `assignee` OR `owner` is this user (the "my tasks" read).
+    pub involved_user: Option<String>,
+    /// Tasks the user may see as a candidate (`candidate_users` contains them, or a
+    /// `candidate_groups` entry intersects `candidate_groups`).
+    pub candidate_user: Option<String>,
+    pub candidate_groups: Vec<String>,
+    pub node_id: Option<String>,
+    pub instance_id: Option<Uuid>,
+    /// Free-text match on task `name` (case-insensitive substring).
+    pub name_contains: Option<String>,
+}
+
+/// One `human_task_history` row.
+#[derive(Debug, Clone)]
+pub struct HumanTaskHistoryRow {
+    pub seq: i32,
+    pub from_status: Option<String>,
+    pub to_status: String,
+    pub actor: Option<String>,
+    pub detail_json: serde_json::Value,
+    pub at: OffsetDateTime,
+}
+
+/// One `human_task_comment` row.
+#[derive(Debug, Clone)]
+pub struct HumanTaskCommentRow {
+    pub seq: i32,
+    pub author: String,
+    pub body: String,
+    pub created_at: OffsetDateTime,
+}
+
+/// One `human_task_identity_link` row.
+#[derive(Debug, Clone)]
+pub struct HumanTaskIdentityLinkRow {
+    pub seq: i32,
+    pub kind: String,
+    pub value: String,
+    pub created_at: OffsetDateTime,
+}
+
+impl PgHumanTaskStore {
+    /// Page of tasks matching `filter`, newest first. `limit`/`offset` are the API's
+    /// pagination contract (HT24); the caller clamps them.
+    pub async fn list_page(
+        &self,
+        deployment: &DeploymentId,
+        filter: &HumanTaskFilter,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<HumanTaskRow>> {
+        let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
+        let mut qb: sqlx::QueryBuilder<sqlx::Postgres> = sqlx::QueryBuilder::new(
+            "SELECT task_id, deployment_id, tenant_id, instance_id, process_id, \
+             process_version, node_id, activity_instance_id, name, status, assignee, owner, \
+             candidate_users, candidate_groups, priority, due_date, follow_up_date, version, \
+             created_at, claimed_at, assigned_at, completed_at, cancelled_at, cancel_reason \
+             FROM human_task WHERE deployment_id = ",
+        );
+        qb.push_bind(deployment.as_str());
+        if let Some(t) = &filter.tenant_id {
+            qb.push(" AND tenant_id = ").push_bind(t);
+        }
+        if !filter.statuses.is_empty() {
+            qb.push(" AND status = ANY(")
+                .push_bind(&filter.statuses)
+                .push(")");
+        }
+        if let Some(u) = &filter.involved_user {
+            qb.push(" AND (assignee = ").push_bind(u);
+            qb.push(" OR owner = ").push_bind(u).push(")");
+        }
+        if let Some(u) = &filter.candidate_user {
+            qb.push(" AND (assignee IS NULL AND owner IS NULL AND (");
+            qb.push("  ").push_bind(u).push(" = ANY(candidate_users)");
+            for g in &filter.candidate_groups {
+                qb.push(" OR ")
+                    .push_bind(g)
+                    .push(" = ANY(candidate_groups)");
+            }
+            qb.push("))");
+        }
+        if let Some(n) = &filter.node_id {
+            qb.push(" AND node_id = ").push_bind(n);
+        }
+        if let Some(i) = filter.instance_id {
+            qb.push(" AND instance_id = ").push_bind(i);
+        }
+        if let Some(name) = &filter.name_contains {
+            qb.push(" AND name ILIKE ").push_bind(format!("%{name}%"));
+        }
+        qb.push(" ORDER BY created_at DESC, task_id LIMIT ")
+            .push_bind(limit)
+            .push(" OFFSET ")
+            .push_bind(offset);
+        let rows = qb
+            .build()
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(PersistenceError::db("human_task list page"))?;
+        tx.commit()
+            .await
+            .map_err(PersistenceError::db("human_task list commit"))?;
+        rows.iter().map(row_from).collect()
+    }
+
+    /// Total matching `list_page` — the pagination envelope's `total`.
+    pub async fn count_page(
+        &self,
+        deployment: &DeploymentId,
+        filter: &HumanTaskFilter,
+    ) -> Result<i64> {
+        let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
+        let mut qb: sqlx::QueryBuilder<sqlx::Postgres> =
+            sqlx::QueryBuilder::new("SELECT COUNT(*) FROM human_task WHERE deployment_id = ");
+        qb.push_bind(deployment.as_str());
+        if let Some(t) = &filter.tenant_id {
+            qb.push(" AND tenant_id = ").push_bind(t);
+        }
+        if !filter.statuses.is_empty() {
+            qb.push(" AND status = ANY(")
+                .push_bind(&filter.statuses)
+                .push(")");
+        }
+        if let Some(u) = &filter.involved_user {
+            qb.push(" AND (assignee = ").push_bind(u);
+            qb.push(" OR owner = ").push_bind(u).push(")");
+        }
+        if let Some(u) = &filter.candidate_user {
+            qb.push(" AND (assignee IS NULL AND owner IS NULL AND (");
+            qb.push("  ").push_bind(u).push(" = ANY(candidate_users)");
+            for g in &filter.candidate_groups {
+                qb.push(" OR ")
+                    .push_bind(g)
+                    .push(" = ANY(candidate_groups)");
+            }
+            qb.push("))");
+        }
+        if let Some(n) = &filter.node_id {
+            qb.push(" AND node_id = ").push_bind(n);
+        }
+        if let Some(i) = filter.instance_id {
+            qb.push(" AND instance_id = ").push_bind(i);
+        }
+        if let Some(name) = &filter.name_contains {
+            qb.push(" AND name ILIKE ").push_bind(format!("%{name}%"));
+        }
+        let count: i64 = qb
+            .build()
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(PersistenceError::db("human_task count"))?
+            .get(0);
+        tx.commit()
+            .await
+            .map_err(PersistenceError::db("human_task count commit"))?;
+        Ok(count)
+    }
+
+    /// The task's transition history, oldest first.
+    pub async fn history(
+        &self,
+        deployment: &DeploymentId,
+        task_id: Uuid,
+    ) -> Result<Vec<HumanTaskHistoryRow>> {
+        let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
+        let rows = sqlx::query(
+            "SELECT seq, from_status, to_status, actor, detail_json, at FROM human_task_history \
+             WHERE deployment_id = $1 AND task_id = $2 ORDER BY seq",
+        )
+        .bind(deployment.as_str())
+        .bind(task_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(PersistenceError::db("human_task history list"))?;
+        tx.commit()
+            .await
+            .map_err(PersistenceError::db("human_task history commit"))?;
+        Ok(rows
+            .iter()
+            .map(|r| HumanTaskHistoryRow {
+                seq: r.get("seq"),
+                from_status: r.get("from_status"),
+                to_status: r.get("to_status"),
+                actor: r.get("actor"),
+                detail_json: r.get("detail_json"),
+                at: r.get("at"),
+            })
+            .collect())
+    }
+
+    /// Append a comment on a caller's transaction; `seq` is per-task monotonic under the
+    /// task row's `FOR UPDATE` lock (the API holds it while writing).
+    pub async fn add_comment_in(
+        conn: &mut PgConnection,
+        deployment: &DeploymentId,
+        task_id: Uuid,
+        author: &str,
+        body: &str,
+    ) -> Result<i32> {
+        // Lock the task row so concurrent commenters serialise on seq assignment.
+        sqlx::query(
+            "SELECT task_id FROM human_task WHERE deployment_id = $1 AND task_id = $2 FOR UPDATE",
+        )
+        .bind(deployment.as_str())
+        .bind(task_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(PersistenceError::db("human_task comment lock"))?
+        .ok_or_else(|| {
+            PersistenceError::InvalidArgument(format!("human_task {task_id} not found"))
+        })?;
+        let seq: i32 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM human_task_comment \
+             WHERE deployment_id = $1 AND task_id = $2",
+        )
+        .bind(deployment.as_str())
+        .bind(task_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(PersistenceError::db("human_task comment seq"))?;
+        sqlx::query(
+            "INSERT INTO human_task_comment (task_id, deployment_id, seq, author, body) \
+             VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(task_id)
+        .bind(deployment.as_str())
+        .bind(seq)
+        .bind(author)
+        .bind(body)
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::db("human_task comment insert"))?;
+        Ok(seq)
+    }
+
+    /// The task's comments, oldest first.
+    pub async fn comments(
+        &self,
+        deployment: &DeploymentId,
+        task_id: Uuid,
+    ) -> Result<Vec<HumanTaskCommentRow>> {
+        let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
+        let rows = sqlx::query(
+            "SELECT seq, author, body, created_at FROM human_task_comment \
+             WHERE deployment_id = $1 AND task_id = $2 ORDER BY seq",
+        )
+        .bind(deployment.as_str())
+        .bind(task_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(PersistenceError::db("human_task comments list"))?;
+        tx.commit()
+            .await
+            .map_err(PersistenceError::db("human_task comments commit"))?;
+        Ok(rows
+            .iter()
+            .map(|r| HumanTaskCommentRow {
+                seq: r.get("seq"),
+                author: r.get("author"),
+                body: r.get("body"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    /// Attach an identity link (`USER`/`GROUP`) on a caller's transaction.
+    pub async fn add_identity_link_in(
+        conn: &mut PgConnection,
+        deployment: &DeploymentId,
+        task_id: Uuid,
+        kind: &str,
+        value: &str,
+    ) -> Result<i32> {
+        sqlx::query(
+            "SELECT task_id FROM human_task WHERE deployment_id = $1 AND task_id = $2 FOR UPDATE",
+        )
+        .bind(deployment.as_str())
+        .bind(task_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(PersistenceError::db("human_task link lock"))?
+        .ok_or_else(|| {
+            PersistenceError::InvalidArgument(format!("human_task {task_id} not found"))
+        })?;
+        let seq: i32 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM human_task_identity_link \
+             WHERE deployment_id = $1 AND task_id = $2",
+        )
+        .bind(deployment.as_str())
+        .bind(task_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(PersistenceError::db("human_task link seq"))?;
+        sqlx::query(
+            "INSERT INTO human_task_identity_link (task_id, deployment_id, seq, kind, value) \
+             VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(task_id)
+        .bind(deployment.as_str())
+        .bind(seq)
+        .bind(kind)
+        .bind(value)
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::db("human_task link insert"))?;
+        Ok(seq)
+    }
+
+    /// The task's identity links, oldest first.
+    pub async fn identity_links(
+        &self,
+        deployment: &DeploymentId,
+        task_id: Uuid,
+    ) -> Result<Vec<HumanTaskIdentityLinkRow>> {
+        let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
+        let rows = sqlx::query(
+            "SELECT seq, kind, value, created_at FROM human_task_identity_link \
+             WHERE deployment_id = $1 AND task_id = $2 ORDER BY seq",
+        )
+        .bind(deployment.as_str())
+        .bind(task_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(PersistenceError::db("human_task links list"))?;
+        tx.commit()
+            .await
+            .map_err(PersistenceError::db("human_task links commit"))?;
+        Ok(rows
+            .iter()
+            .map(|r| HumanTaskIdentityLinkRow {
+                seq: r.get("seq"),
+                kind: r.get("kind"),
+                value: r.get("value"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+}

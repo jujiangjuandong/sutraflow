@@ -475,6 +475,36 @@ pub trait InstanceBridge {
         ))
     }
 
+    /// Task-completion resume that runs the instance to a TERMINAL point: identical to
+    /// [`Self::commit_task_complete`]'s atomicity contract but the step is the terminal
+    /// commit (retain-or-delete + resolve waits + retire aliases + emissions) with the task
+    /// flip inside the same transaction (HT14/HT15). A guard miss on the task fails the
+    /// whole step — the instance never completes on a task that did not actually complete.
+    ///
+    /// The default fails closed, like [`Self::commit_task_complete`].
+    async fn commit_task_complete_terminal(
+        &self,
+        deployment: &DeploymentId,
+        instance_id: &str,
+        task_id: &str,
+        expected_version: Option<i32>,
+        actor: Option<&str>,
+        emissions: &[OutboxEmission],
+    ) -> Result<(), Diagnostic> {
+        let _ = (
+            deployment,
+            instance_id,
+            task_id,
+            expected_version,
+            actor,
+            emissions,
+        );
+        Err(Diagnostic::error(
+            crate::codes::RUNTIME_UNEXPECTED,
+            "managed human-task completion requires a bridge with durable task storage",
+        ))
+    }
+
     /// [`Self::commit_repark`] that additionally RETIRES `retired_aliases` in the same
     /// transaction — the correlation keys of the waits this step resolved, so a late relay for
     /// a wait the instance already left (an earlier iteration of a loop) no longer correlates

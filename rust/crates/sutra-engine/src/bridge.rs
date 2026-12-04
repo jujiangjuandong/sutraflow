@@ -915,6 +915,158 @@ impl PersistenceBridge {
         );
         Ok(())
     }
+
+    /// The terminal step shared by [`InstanceBridge::commit_complete`] and
+    /// [`InstanceBridge::commit_task_complete_terminal`]: retain-or-delete + resolve waits +
+    /// retire aliases + cancel open human tasks + enqueue emissions — ONE transaction. When
+    /// `task_flip` is `Some`, the managed task's guarded COMPLETED transition runs inside the
+    /// same commit BEFORE the open-task sweep (a completed task is terminal, so the sweep
+    /// cannot touch it); a guard miss fails the whole step (HT07/HT14).
+    async fn terminal_step(
+        &self,
+        deployment: &sutra_executor::DeploymentId,
+        instance_id: &str,
+        emissions: &[OutboxEmission],
+        task_flip: Option<(Uuid, Option<i32>, Option<String>)>,
+    ) -> Result<(), Diagnostic> {
+        let dep = persist_dep(deployment)?;
+        let instance = parse_instance(instance_id)?;
+        let mut entries = outbox_entries(&dep, emissions)?;
+        let reserved = self.reserve_local(&mut entries);
+        let retain = !self.retention.is_zero();
+        // Terminal step (wait→end): retain-or-delete the row + resolve every wait point +
+        // retire every live alias + enqueue the step's emissions — ONE deployment-scoped
+        // transaction, exactly as before. The ONLY thing P1-2 changes is what happens to the
+        // instance row; the wait resolution, the alias retirement and the outbox enqueues stay
+        // in the same commit-or-nothing envelope, so a completed instance still never leaves a
+        // live wait behind and still never loses a send.
+        // Taken once: every attempt below writes the same dedup keys.
+        let pending = self.pending_for(&dep);
+        let gate = self.audit_gate();
+        let attempt = || async {
+            let mut tx = begin_deployment_tx(&self.pool, &dep).await?;
+            sutra_persistence::step::record_inbox_seen_in(&mut tx, &dep, &pending, Some(instance))
+                .await?;
+            let retained = if retain {
+                // Row-locking read, then the SAME key-patch shape `commit_failed` uses: the
+                // stored bytes are re-stamped COMPLETED and written straight back. No decode,
+                // no re-encode — `sutra.enc.*` and `sutra.keyId` ride through verbatim, so
+                // finishing an instance can neither need the tenant DEK nor downgrade an
+                // at-rest value to plaintext. The lock is what stops a concurrent replica's
+                // re-park from overwriting the terminal verdict with a fresh SUSPENDED
+                // snapshot.
+                match PgInstanceStore::load_for_update(&mut tx, &dep, instance).await? {
+                    Some(row) => {
+                        let serialised = InstanceSnapshot::mark_terminal(
+                            &row.serialised,
+                            sutra_persistence::snapshot::STATUS_COMPLETED,
+                        )
+                        .map_err(PersistenceError::InvalidArgument)?;
+                        PgInstanceStore::mark_terminal_in(&mut tx, &dep, instance, &serialised)
+                            .await?
+                            == 1
+                    }
+                    // Raced with an admin cancel / GDPR erasure — there is no row left to
+                    // retain. The rest of the terminal step still commits.
+                    None => false,
+                }
+            } else {
+                // `sutra.instance.retention=PT0S` — the pre-P1-2 behaviour, kept as an
+                // explicit operator choice and implemented as the IMMEDIATE delete it used to
+                // be, not as a retention of zero swept up later. An operator who asks for no
+                // history must get no history, not a window in which it exists.
+                sqlx::query(
+                    "DELETE FROM instance_state WHERE deployment_id = $1 AND instance_id = $2",
+                )
+                .bind(dep.as_str())
+                .bind(instance)
+                .execute(&mut *tx)
+                .await
+                .map_err(PersistenceError::db("terminal instance delete"))?;
+                false
+            };
+            sqlx::query(
+                "UPDATE waiting_event SET status = 'RESOLVED', resolved_at = \
+                     CURRENT_TIMESTAMP WHERE deployment_id = $1 AND instance_id = $2 AND \
+                     status = 'WAITING'",
+            )
+            .bind(dep.as_str())
+            .bind(instance)
+            .execute(&mut *tx)
+            .await
+            .map_err(PersistenceError::db("terminal wait resolveAll"))?;
+            sqlx::query(
+                "UPDATE alias_index SET live = FALSE WHERE deployment_id = $1 AND \
+                     instance_id = $2 AND live = TRUE",
+            )
+            .bind(dep.as_str())
+            .bind(instance)
+            .execute(&mut *tx)
+            .await
+            .map_err(PersistenceError::db("terminal alias retire"))?;
+            // The per-channel admission row (`channel_instance`) goes with the terminal step, in
+            // this transaction, for every instance — whether or not its channel is capped, and
+            // whether or not a row exists — so the freed slot can never lag the completion.
+            sutra_persistence::stores::PgChannelConcurrencyStore::record_terminal_in(
+                &mut tx, &dep, instance,
+            )
+            .await?;
+            for entry in &entries {
+                PgOutboxStore::enqueue_in(&mut tx, entry).await?;
+            }
+            PgInflightChainStore::clear_in(&mut tx, &dep, instance).await?;
+            // Managed human tasks of a terminating instance cancel in the SAME commit (HT15):
+            // no open task may outlive the flow that created it.
+            PgHumanTaskStore::cancel_open_for_instance_in(
+                &mut tx,
+                &dep,
+                instance,
+                "INSTANCE_TERMINATED",
+            )
+            .await?;
+            if let Some((task_id, expected_version, actor)) = &task_flip {
+                let moved = PgHumanTaskStore::transition_in(
+                    &mut tx,
+                    &dep,
+                    *task_id,
+                    *expected_version,
+                    &sutra_persistence::stores::TaskOp::Complete {
+                        actor: actor.clone(),
+                    },
+                )
+                .await?;
+                if moved.is_none() {
+                    return Err(PersistenceError::InvalidArgument(format!(
+                        "human_task {task_id} cannot complete inside the terminal step for \
+                         instance {instance_id} (missing, terminal, or version conflict)"
+                    )));
+                }
+            }
+            gate.before_commit(&mut tx).await?;
+            tx.commit()
+                .await
+                .map_err(PersistenceError::db("terminal step commit"))?;
+            Ok::<bool, PersistenceError>(retained)
+        };
+        let retained = commit_riding_out_outage("terminal step commit", attempt).await;
+        let gate_failure = self.settle_attempts(gate, &retained);
+        self.after_enqueue(deployment, &entries, reserved, retained.is_ok())
+            .await;
+        if let (Err(_), Some(d)) = (&retained, gate_failure) {
+            return Err(d);
+        }
+        let retained = retained.map_err(|e| persistence_diag("terminal step failed", &e))?;
+        info!(
+            instance_id,
+            deployment = deployment.value(),
+            emissions = emissions.len(),
+            retained,
+            retention_s = self.retention.as_secs(),
+            "resumed instance completed (row retained as COMPLETED or deleted + waits resolved + \
+             aliases retired + outbox enqueued)"
+        );
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait(?Send)]
@@ -1088,125 +1240,8 @@ impl InstanceBridge for PersistenceBridge {
         instance_id: &str,
         emissions: &[OutboxEmission],
     ) -> Result<(), Diagnostic> {
-        let dep = persist_dep(deployment)?;
-        let instance = parse_instance(instance_id)?;
-        let mut entries = outbox_entries(&dep, emissions)?;
-        let reserved = self.reserve_local(&mut entries);
-        let retain = !self.retention.is_zero();
-        // Terminal step (wait→end): retain-or-delete the row + resolve every wait point +
-        // retire every live alias + enqueue the step's emissions — ONE deployment-scoped
-        // transaction, exactly as before. The ONLY thing P1-2 changes is what happens to the
-        // instance row; the wait resolution, the alias retirement and the outbox enqueues stay
-        // in the same commit-or-nothing envelope, so a completed instance still never leaves a
-        // live wait behind and still never loses a send.
-        // Taken once: every attempt below writes the same dedup keys.
-        let pending = self.pending_for(&dep);
-        let gate = self.audit_gate();
-        let attempt = || async {
-            let mut tx = begin_deployment_tx(&self.pool, &dep).await?;
-            sutra_persistence::step::record_inbox_seen_in(&mut tx, &dep, &pending, Some(instance))
-                .await?;
-            let retained = if retain {
-                // Row-locking read, then the SAME key-patch shape `commit_failed` uses: the
-                // stored bytes are re-stamped COMPLETED and written straight back. No decode,
-                // no re-encode — `sutra.enc.*` and `sutra.keyId` ride through verbatim, so
-                // finishing an instance can neither need the tenant DEK nor downgrade an
-                // at-rest value to plaintext. The lock is what stops a concurrent replica's
-                // re-park from overwriting the terminal verdict with a fresh SUSPENDED
-                // snapshot.
-                match PgInstanceStore::load_for_update(&mut tx, &dep, instance).await? {
-                    Some(row) => {
-                        let serialised = InstanceSnapshot::mark_terminal(
-                            &row.serialised,
-                            sutra_persistence::snapshot::STATUS_COMPLETED,
-                        )
-                        .map_err(PersistenceError::InvalidArgument)?;
-                        PgInstanceStore::mark_terminal_in(&mut tx, &dep, instance, &serialised)
-                            .await?
-                            == 1
-                    }
-                    // Raced with an admin cancel / GDPR erasure — there is no row left to
-                    // retain. The rest of the terminal step still commits.
-                    None => false,
-                }
-            } else {
-                // `sutra.instance.retention=PT0S` — the pre-P1-2 behaviour, kept as an
-                // explicit operator choice and implemented as the IMMEDIATE delete it used to
-                // be, not as a retention of zero swept up later. An operator who asks for no
-                // history must get no history, not a window in which it exists.
-                sqlx::query(
-                    "DELETE FROM instance_state WHERE deployment_id = $1 AND instance_id = $2",
-                )
-                .bind(dep.as_str())
-                .bind(instance)
-                .execute(&mut *tx)
-                .await
-                .map_err(PersistenceError::db("terminal instance delete"))?;
-                false
-            };
-            sqlx::query(
-                "UPDATE waiting_event SET status = 'RESOLVED', resolved_at = \
-                     CURRENT_TIMESTAMP WHERE deployment_id = $1 AND instance_id = $2 AND \
-                     status = 'WAITING'",
-            )
-            .bind(dep.as_str())
-            .bind(instance)
-            .execute(&mut *tx)
+        self.terminal_step(deployment, instance_id, emissions, None)
             .await
-            .map_err(PersistenceError::db("terminal wait resolveAll"))?;
-            sqlx::query(
-                "UPDATE alias_index SET live = FALSE WHERE deployment_id = $1 AND \
-                     instance_id = $2 AND live = TRUE",
-            )
-            .bind(dep.as_str())
-            .bind(instance)
-            .execute(&mut *tx)
-            .await
-            .map_err(PersistenceError::db("terminal alias retire"))?;
-            // The per-channel admission row (`channel_instance`) goes with the terminal step, in
-            // this transaction, for every instance — whether or not its channel is capped, and
-            // whether or not a row exists — so the freed slot can never lag the completion.
-            sutra_persistence::stores::PgChannelConcurrencyStore::record_terminal_in(
-                &mut tx, &dep, instance,
-            )
-            .await?;
-            for entry in &entries {
-                PgOutboxStore::enqueue_in(&mut tx, entry).await?;
-            }
-            PgInflightChainStore::clear_in(&mut tx, &dep, instance).await?;
-            // Managed human tasks of a terminating instance cancel in the SAME commit (HT15):
-            // no open task may outlive the flow that created it.
-            PgHumanTaskStore::cancel_open_for_instance_in(
-                &mut tx,
-                &dep,
-                instance,
-                "INSTANCE_TERMINATED",
-            )
-            .await?;
-            gate.before_commit(&mut tx).await?;
-            tx.commit()
-                .await
-                .map_err(PersistenceError::db("terminal step commit"))?;
-            Ok::<bool, PersistenceError>(retained)
-        };
-        let retained = commit_riding_out_outage("terminal step commit", attempt).await;
-        let gate_failure = self.settle_attempts(gate, &retained);
-        self.after_enqueue(deployment, &entries, reserved, retained.is_ok())
-            .await;
-        if let (Err(_), Some(d)) = (&retained, gate_failure) {
-            return Err(d);
-        }
-        let retained = retained.map_err(|e| persistence_diag("terminal step failed", &e))?;
-        info!(
-            instance_id,
-            deployment = deployment.value(),
-            emissions = emissions.len(),
-            retained,
-            retention_s = self.retention.as_secs(),
-            "resumed instance completed (row retained as COMPLETED or deleted + waits resolved + \
-             aliases retired + outbox enqueued)"
-        );
-        Ok(())
     }
 
     async fn commit_repark(
@@ -1299,6 +1334,32 @@ impl InstanceBridge for PersistenceBridge {
             emissions,
             &[],
             task_writes,
+        )
+        .await
+    }
+
+    async fn commit_task_complete_terminal(
+        &self,
+        deployment: &sutra_executor::DeploymentId,
+        instance_id: &str,
+        task_id: &str,
+        expected_version: Option<i32>,
+        actor: Option<&str>,
+        emissions: &[OutboxEmission],
+    ) -> Result<(), Diagnostic> {
+        let task_uuid = Uuid::parse_str(task_id).map_err(|e| {
+            Diagnostic::error(
+                channel_codes::RUNTIME_UNEXPECTED,
+                format!("task-complete carries unparseable task_id '{task_id}': {e}"),
+            )
+        })?;
+        // The terminal step with the task flip inside it: retain-or-delete + wait/alias
+        // resolution + open-task sweep + the guarded COMPLETED transition — one commit.
+        self.terminal_step(
+            deployment,
+            instance_id,
+            emissions,
+            Some((task_uuid, expected_version, actor.map(str::to_string))),
         )
         .await
     }
