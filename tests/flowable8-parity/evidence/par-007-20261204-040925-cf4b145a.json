@@ -1,7 +1,7 @@
 {
   "scenario": "PAR-007",
   "title": "interrupting timer boundary",
-  "run_id": "par-007-20261204-030623-c7f32e22",
+  "run_id": "par-007-20261204-040925-cf4b145a",
   "observations": {
     "fb_end": "EndLate",
     "fb_state": "completed",
@@ -10,8 +10,8 @@
       "TimerB",
       "WaitTask",
       "f1",
-      "f3",
-      "EndLate"
+      "EndLate",
+      "f3"
     ],
     "su_audit": [
       "INSTANCE_STARTED",
@@ -60,7 +60,7 @@
     {
       "name": "fb.wait_task_cancelled",
       "status": "PASS",
-      "detail": "activities=['Start', 'TimerB', 'WaitTask', 'f1', 'f3', 'EndLate']"
+      "detail": "activities=['Start', 'TimerB', 'WaitTask', 'f1', 'EndLate', 'f3']"
     },
     {
       "name": "sutra.post_par7-start_2xx",
@@ -70,7 +70,7 @@
     {
       "name": "sutra.instance_found",
       "status": "PASS",
-      "detail": "iid=aa306945-1cdb-4525-8dc0-1fa8ccecfc45"
+      "detail": "iid=3535795b-bd4a-49dc-a02e-f45ec2bab184"
     },
     {
       "name": "su.wait",

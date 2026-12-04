@@ -1,7 +1,7 @@
 {
   "scenario": "PAR-003",
   "title": "parallel fork/join",
-  "run_id": "par-003-20261204-023327-54f7f423",
+  "run_id": "par-003-20261204-040911-83508aca",
   "observations": {
     "fb_wait_both": [
       "TaskA",
@@ -77,7 +77,7 @@
     {
       "name": "sutra.instance_found",
       "status": "PASS",
-      "detail": "iid=fde8b03e-5b0a-4c83-9cec-fb3044c50d3a"
+      "detail": "iid=e162b746-bc35-441f-a2ed-027a9d4f6502"
     },
     {
       "name": "su.both_wait",

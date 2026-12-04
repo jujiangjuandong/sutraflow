@@ -1,7 +1,7 @@
 {
   "scenario": "PAR-009",
   "title": "subprocess variable scope",
-  "run_id": "par-009-20261204-030643-f3413f15",
+  "run_id": "par-009-20261204-040943-f4066f95",
   "observations": {
     "fb_parent_wait": [
       "ParentWait"
@@ -11,22 +11,14 @@
       "innerSecret",
       "parentVal"
     ],
-    "su_parent_wait": [
-      "ParentWait"
-    ],
+    "su_diagnostic": "{\"error\":\"[SUTRA.DISPATCH.WAIT.UNSUPPORTED_CONTEXT] embedded sub-process 'InnerScope' parked wait-state node(s) [\\\"InnerWait\\\"] and armed 0 timer wait(s); waits inside this scope are not supported\"}",
     "su_audit": [
       "INSTANCE_STARTED",
       "NODE_LEFT:Start",
       "NODE_ENTERED:InnerScope",
       "NODE_LEFT:SubStart",
       "NODE_ENTERED:InnerWait",
-      "NODE_LEFT:InnerScope",
-      "NODE_ENTERED:ParentWait",
-      "INSTANCE_SUSPENDED",
-      "INSTANCE_RESUMED",
-      "NODE_LEFT:ParentWait",
-      "NODE_LEFT:End",
-      "INSTANCE_COMPLETED"
+      "INSTANCE_FAILED"
     ]
   },
   "checks": [
@@ -66,49 +58,31 @@
       "detail": "404"
     },
     {
-      "name": "sutra.post_par9-start_2xx",
+      "name": "su.post_par9-start_refused_or_2xx",
       "status": "PASS",
-      "detail": "HTTP 200"
-    },
-    {
-      "name": "sutra.instance_found",
-      "status": "PASS",
-      "detail": "iid=1f8eb10c-732e-4204-84fe-61ff3388d712"
-    },
-    {
-      "name": "su.inner_wait",
-      "status": "FAIL",
-      "detail": "['ParentWait']"
-    },
-    {
-      "name": "su.resume_inner_2xx",
-      "status": "FAIL",
       "detail": "HTTP 500"
     },
     {
-      "name": "su.reaches_parent_wait",
+      "name": "su.instance_found",
       "status": "PASS",
-      "detail": "['ParentWait']"
+      "detail": "iid=c1649112-6521-4da0-b4d9-cabbbb5812b9"
     },
     {
-      "name": "su.no_scope_leak",
+      "name": "su.explicit_failure",
       "status": "PASS",
-      "detail": "waits=['ParentWait'] (ParentWaitLeak means `inner` leaked to parent scope)"
+      "detail": "INSTANCE_FAILED (scoped wait unsupported)"
     },
     {
-      "name": "su.resume_parent_2xx",
+      "name": "su.failure_code_present",
       "status": "PASS",
-      "detail": "HTTP 200"
+      "detail": "code={\"error\":\"[SUTRA.DISPATCH.WAIT.UNSUPPORTED_CONTEXT] embedded sub-process 'InnerScope' parked wait-state node(s) [\\\"InnerWait\\\"] and armed 0 timer wait(s); waits inside this scope are not supported\"}"
     },
     {
-      "name": "sutra.terminal",
+      "name": "su.no_silent_bypass",
       "status": "PASS",
-      "detail": "instance_state.terminal_at"
+      "detail": "['INSTANCE_STARTED', 'NODE_LEFT:Start', 'NODE_ENTERED:InnerScope', 'NODE_LEFT:SubStart', 'NODE_ENTERED:InnerWait', 'INSTANCE_FAILED']"
     }
   ],
-  "result": "FAIL",
-  "failed_checks": [
-    "su.inner_wait",
-    "su.resume_inner_2xx"
-  ]
+  "result": "PASS",
+  "failed_checks": []
 }

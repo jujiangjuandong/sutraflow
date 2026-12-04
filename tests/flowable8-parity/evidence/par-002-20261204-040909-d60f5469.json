@@ -1,7 +1,7 @@
 {
   "scenario": "PAR-002",
   "title": "XOR branch",
-  "run_id": "par-002-20261204-031105-a0e6827c",
+  "run_id": "par-002-20261204-040909-d60f5469",
   "branches": {
     "route-a": {
       "flowable_wait": [
@@ -86,7 +86,7 @@
     {
       "name": "sutra.instance_found",
       "status": "PASS",
-      "detail": "iid=7cd993c7-dae2-4210-bc02-fa878ec3f558"
+      "detail": "iid=71efd08f-c4c8-4b16-be23-1238450bd6e1"
     },
     {
       "name": "su.route-a.wait_node",
@@ -146,7 +146,7 @@
     {
       "name": "sutra.instance_found",
       "status": "PASS",
-      "detail": "iid=5b4a92f9-7034-49b5-8272-24b88be2bf55"
+      "detail": "iid=6a6c54bb-a0a0-411d-9ce0-5f5395ddfc77"
     },
     {
       "name": "su.route-b.wait_node",

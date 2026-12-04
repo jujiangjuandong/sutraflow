@@ -1,7 +1,7 @@
 {
   "scenario": "PAR-008",
   "title": "non-interrupting timer boundary",
-  "run_id": "par-008-20261204-030633-48d2303e",
+  "run_id": "par-008-20261204-040934-99446019",
   "observations": {
     "fb_wait_after_timer": [
       "WaitTask"
@@ -84,7 +84,7 @@
     {
       "name": "sutra.instance_found",
       "status": "PASS",
-      "detail": "iid=395ad44c-b1da-41cc-8fa8-0938200f212b"
+      "detail": "iid=b19910dd-9757-4473-868f-9f51842961c5"
     },
     {
       "name": "su.wait",

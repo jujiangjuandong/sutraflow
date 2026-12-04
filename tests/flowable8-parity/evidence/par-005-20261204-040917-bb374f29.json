@@ -1,7 +1,7 @@
 {
   "scenario": "PAR-005",
   "title": "same node entered twice",
-  "run_id": "par-005-20261204-023433-5fd05bc8",
+  "run_id": "par-005-20261204-040917-bb374f29",
   "observations": {
     "fb_TaskReview_entries": 2,
     "su_TaskReview_entries": 2,
@@ -64,7 +64,7 @@
     {
       "name": "sutra.instance_found",
       "status": "PASS",
-      "detail": "iid=1e211dfc-4e9a-4507-97bc-3cf5365dcd23"
+      "detail": "iid=82288520-0940-47fa-aeb1-940517650cf1"
     },
     {
       "name": "su.wait1",

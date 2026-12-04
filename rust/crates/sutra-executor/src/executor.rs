@@ -3799,6 +3799,10 @@ impl TokenExecutor {
                 Err(other) => return Err(other),
             }
         }
+        ensure_scope_drained(
+            &sub_state,
+            &format!("callActivity sub-process '{}'", sub.id),
+        )?;
         Ok(())
     }
 
@@ -3849,6 +3853,9 @@ impl TokenExecutor {
             Ok(())
         }
         .await;
+        let result = result.and_then(|()| {
+            ensure_scope_drained(&sub_state, &format!("embedded sub-process '{sp_id}'"))
+        });
         parent.visited.extend(sub_state.visited.drain());
         result
     }
@@ -3913,6 +3920,10 @@ impl TokenExecutor {
             Ok(cancelled)
         }
         .await;
+        let result = result.and_then(|cancelled| {
+            ensure_scope_drained(&sub_state, &format!("<bpmn:transaction> '{tsp_id}'"))
+                .map(|()| cancelled)
+        });
         rollback_store_tx(&mut sub_state).await; // no-op after commit; rolls back on cancel/escape
         parent.visited.extend(sub_state.visited.drain());
         result
@@ -4079,6 +4090,9 @@ impl TokenExecutor {
             Ok(())
         }
         .await;
+        let result = result.and_then(|()| {
+            ensure_scope_drained(&sub_state, &format!("event sub-process '{esp_id}'"))
+        });
         parent.store_tx = sub_state.store_tx.take();
         parent.visited.extend(sub_state.visited.drain());
         result?;
@@ -5777,6 +5791,25 @@ fn fatal(e: SutraError) -> Signal {
 
 fn fatal_diag(code: &str, message: impl Into<String>) -> Signal {
     Signal::Fatal(ExecError::diag(code, message))
+}
+
+/// Fail closed when a scope runner's sub-state parked waits or armed timers:
+/// both are discarded when the runner returns, so letting the scope complete
+/// would silently drop them (the PAR-009 bypass). `scope` names the construct
+/// for the diagnostic message.
+fn ensure_scope_drained(state: &ExecutionState<'_>, scope: &str) -> Result<(), Signal> {
+    if state.waiting.is_empty() && state.timer_waits.is_empty() {
+        return Ok(());
+    }
+    Err(fatal_diag(
+        codes::DISPATCH_WAIT_UNSUPPORTED_CONTEXT,
+        format!(
+            "{scope} parked wait-state node(s) {:?} and armed {} timer wait(s); \
+             waits inside this scope are not supported",
+            state.waiting,
+            state.timer_waits.len()
+        ),
+    ))
 }
 
 fn signal_to_error(signal: Signal, state: &ExecutionState<'_>) -> ExecError {

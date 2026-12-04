@@ -586,6 +586,7 @@ impl BpmnModelLoader {
                     )?)
                 }
                 "intermediateCatchEvent" => {
+                    reject_loop_characteristics(fe, "intermediateCatchEvent", id)?;
                     if has_event_definition(fe, "linkEventDefinition") {
                         nodes.push(build_link_catch_event(fe)?);
                     } else if has_event_definition(fe, "timerEventDefinition") {
@@ -597,6 +598,7 @@ impl BpmnModelLoader {
                 // A receive task parks on a message like a catch event, but as an ACTIVITY it
                 // can host boundary events — which is the whole reason to support it.
                 "receiveTask" => {
+                    reject_loop_characteristics(fe, "receiveTask", id)?;
                     let rt_id = required(fe.attr_or_empty("id"), "receiveTask", "id")?;
                     // `@instantiate="true"` makes a receive task a process-INSTANTIATION point,
                     // an alternative to a start event. That is a different contract (it needs
@@ -704,6 +706,7 @@ impl BpmnModelLoader {
                     activity_ids.insert(brt_id);
                 }
                 "userTask" => {
+                    reject_loop_characteristics(fe, "userTask", id)?;
                     let ut_id = required(fe.attr_or_empty("id"), "userTask", "id")?;
                     let channels = scan
                         .channels_by_event_id
@@ -1655,6 +1658,33 @@ fn build_sequence_flow(sf: &XmlElement) -> Result<SequenceFlow, SutraError> {
         target_ref: target,
         condition,
     })
+}
+
+/// Loop characteristics on a node the loader does not wrap would be silently
+/// dropped — a wait-state node cannot be multi-instance or standard-looped
+/// here (the executor's `execute_inner` has no wait frontier of its own), so
+/// refuse them at load instead of parking forever or iterating invisibly.
+fn reject_loop_characteristics(
+    fe: &XmlElement,
+    kind: &str,
+    process_id: &str,
+) -> Result<(), SutraError> {
+    for lc in [
+        "multiInstanceLoopCharacteristics",
+        "standardLoopCharacteristics",
+    ] {
+        if fe.child_ns(BPMN_NS, lc).is_some() {
+            return Err(err(
+                codes::CONFIG_BPMN_UNSUPPORTED_ELEMENT,
+                format!(
+                    "<bpmn:{kind}> '{}' in process '{process_id}' declares \
+                     <bpmn:{lc}>; looped {kind} is not supported",
+                    fe.attr_or_empty("id")
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Wrap an activity carrying loop characteristics in the matching marker node.

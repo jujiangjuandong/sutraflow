@@ -1,7 +1,7 @@
 {
   "scenario": "PAR-004",
   "title": "inclusive fork/join",
-  "run_id": "par-004-20261204-030613-2bd8404e",
+  "run_id": "par-004-20261204-040914-e8bf138b",
   "runs": {
     "both": {
       "fb_wait": [
@@ -88,7 +88,7 @@
     {
       "name": "sutra.instance_found",
       "status": "PASS",
-      "detail": "iid=3fdae07b-9acd-4dca-901c-de2baef0e863"
+      "detail": "iid=dc39863c-c4c8-423d-9c88-11fec250d3c5"
     },
     {
       "name": "su.both.wait",
@@ -143,7 +143,7 @@
     {
       "name": "sutra.instance_found",
       "status": "PASS",
-      "detail": "iid=6dbf8849-685c-4579-9de2-bd40db7b0825"
+      "detail": "iid=b44d1075-f2e5-4357-9565-85d8d5c43de1"
     },
     {
       "name": "su.onlyA.wait",

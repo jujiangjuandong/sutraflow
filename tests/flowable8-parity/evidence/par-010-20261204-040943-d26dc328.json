@@ -1,7 +1,7 @@
 {
   "scenario": "PAR-010",
   "title": "parallel+sequential multi-instance",
-  "run_id": "par-010-20261204-030848-fefd6c40",
+  "run_id": "par-010-20261204-040943-d26dc328",
   "observations": {
     "fb_state": "completed",
     "fb_end": "End",
@@ -60,7 +60,7 @@
     {
       "name": "su.instance_found",
       "status": "PASS",
-      "detail": "iid=27040671-9ac8-4378-866e-f8b63a87a532"
+      "detail": "iid=c3999a64-1152-45ab-91e5-be2d7b0ceb4e"
     },
     {
       "name": "su.terminal",

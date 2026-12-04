@@ -1,7 +1,7 @@
 {
   "scenario": "PAR-006",
   "title": "two parallel waits (no join)",
-  "run_id": "par-006-20261204-030617-52caa4c4",
+  "run_id": "par-006-20261204-040919-558bd509",
   "observations": {
     "fb_after_A": [
       "TaskB"
@@ -87,7 +87,7 @@
     {
       "name": "sutra.instance_found",
       "status": "PASS",
-      "detail": "iid=da25bb35-04b1-4973-92d5-6d263d82275d"
+      "detail": "iid=9a698f2c-c1bf-435b-aa65-b3d97d9654b3"
     },
     {
       "name": "su.both_wait",
