@@ -1,0 +1,1 @@
+sutraflow-engine:dev sha256:11b6dd16b1fe64b60784bc2969ea6c2f30ba43d263fff127a658cf6ff0efc0eb (local build, rust/Dockerfile @ agent/sf00-sf01-foundation)

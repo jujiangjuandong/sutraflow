@@ -78,3 +78,6 @@ Thumbs.db
 # clone placed anywhere in the tree.
 dmn-tck/
 tck/
+
+# SutraFlow dev stack: sealed deployment archives are build artifacts
+deploy/sutraflow-dev/packages/*.sutra

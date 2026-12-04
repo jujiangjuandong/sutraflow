@@ -5,6 +5,12 @@
   </picture>
 </p>
 
+> **SutraFlow** — this repository (`jujiangjuandong/sutraflow`) is the SutraFlow product
+> line: an enterprise-grade, Rust-native workflow engine built on the upstream Sutra
+> engine (see `docs/UPSTREAM-BASELINE.md` for the locked baseline and provenance).
+> Upstream `sutra-*` crate names, wire protocols and config prefixes are retained for
+> compatibility.
+
 **A Rust-native, message-native workflow engine built on BPMN 2.0.** Sutra turns a standard
 BPMN process into a declarative way to **consume typed, schema-validated messages off any
 channel**, route and correlate them, **pause for human decisions**, and reply — a single
