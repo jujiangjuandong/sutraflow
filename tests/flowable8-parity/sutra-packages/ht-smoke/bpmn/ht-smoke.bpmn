@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:q="urn:sutra:q:1.0"
+                  id="Definitions_htsmoke"
+                  targetNamespace="urn:sutra:parity:htsmoke:1.0.0">
+  <bpmn:process id="ht-smoke" name="HT smoke — managed human task" isExecutable="true">
+    <bpmn:extensionElements>
+      <q:audit/>
+    </bpmn:extensionElements>
+    <bpmn:startEvent id="Start">
+      <bpmn:extensionElements>
+        <q:source channel="ht-start"/>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>F_start_task</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="F_start_task" sourceRef="Start" targetRef="HumanReview"/>
+
+    <bpmn:userTask id="HumanReview" name="Manager review">
+      <bpmn:extensionElements>
+        <q:task candidateUsers="dev,alice" candidateGroups="finance" priority="75"/>
+      </bpmn:extensionElements>
+      <bpmn:incoming>F_start_task</bpmn:incoming>
+      <bpmn:outgoing>F_task_end</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:sequenceFlow id="F_task_end" sourceRef="HumanReview" targetRef="End"/>
+    <bpmn:endEvent id="End"><bpmn:incoming>F_task_end</bpmn:incoming></bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

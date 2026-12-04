@@ -1015,15 +1015,10 @@ impl PersistenceBridge {
                 PgOutboxStore::enqueue_in(&mut tx, entry).await?;
             }
             PgInflightChainStore::clear_in(&mut tx, &dep, instance).await?;
-            // Managed human tasks of a terminating instance cancel in the SAME commit (HT15):
-            // no open task may outlive the flow that created it.
-            PgHumanTaskStore::cancel_open_for_instance_in(
-                &mut tx,
-                &dep,
-                instance,
-                "INSTANCE_TERMINATED",
-            )
-            .await?;
+            // A task-completion-driven terminal flips ITS task first: the guarded
+            // COMPLETED transition must land before the open-task sweep below, or the
+            // sweep would cancel the very task whose completion is terminating the
+            // instance (and the flip's legal-source guard would then miss).
             if let Some((task_id, expected_version, actor)) = &task_flip {
                 let moved = PgHumanTaskStore::transition_in(
                     &mut tx,
@@ -1042,6 +1037,16 @@ impl PersistenceBridge {
                     )));
                 }
             }
+            // Managed human tasks of a terminating instance cancel in the SAME commit (HT15):
+            // no open task may outlive the flow that created it. Runs AFTER the task flip so
+            // the completing task is already COMPLETED and untouched by the sweep.
+            PgHumanTaskStore::cancel_open_for_instance_in(
+                &mut tx,
+                &dep,
+                instance,
+                "INSTANCE_TERMINATED",
+            )
+            .await?;
             gate.before_commit(&mut tx).await?;
             tx.commit()
                 .await
