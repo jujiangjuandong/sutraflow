@@ -42,6 +42,22 @@ completion. Dynamic MI execution semantics (Flowable creates/removes
 executions at runtime) must be verified against the token model before
 designing — SF04 starts with a semantic probe suite.
 
+**Agent 00 executor findings (source-verified, SF01-R):**
+
+- `sequential` is parsed (`sutra-bpmn/src/model.rs:560`,
+  `loader.rs:1685`) but **never reaches execution**: the `Node::MultiInstance`
+  arm destructures with `..` (`sutra-executor/src/executor.rs:1497-1504`) and
+  `run_multi_instance` has no sequential parameter (`executor.rs:4096-4105`).
+- `run_multi_instance` is a `for` loop calling `execute_inner` per iteration
+  (`executor.rs:4111-4123`) — there is **no concurrent execution fan-out**;
+  a parallel MI is silently serialized inside one token pass.
+- `execute_inner` (`executor.rs:4291-4328`) accepts only ServiceTask /
+  ScriptTask / ManualTask / CallActivity / SubProcess. `UserTask` hits the
+  `other =>` fatal arm — it **fails closed** (good) but means **no persisted
+  multi-instance human-task execution exists at all**. Any SF03 human-task
+  design must therefore introduce real per-instance activity identity first
+  (SF02-02), not assume the MI loop can host tasks.
+
 ## P0 — Dynamic migration depth (SF05)
 
 `/admin/instances/{id}/migrate` + `sutra-engine/src/migrate.rs` exist

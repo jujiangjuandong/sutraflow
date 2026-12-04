@@ -1,0 +1,24 @@
+[2026-12-04T00:04:26+00:00] PASS preflight.flowable_reachable: GET -> HTTP 200
+[2026-12-04T00:04:26+00:00] PASS preflight.sutra_reachable: GET -> HTTP 200
+[2026-12-04T00:04:26+00:00] PASS flowable.deploy_http: HTTP 201
+[2026-12-04T00:04:26+00:00] PASS flowable.start_http: HTTP 201
+[2026-12-04T00:04:26+00:00] PASS flowable.wait_single_task: HTTP 200, 1 task(s)
+[2026-12-04T00:04:26+00:00] PASS flowable.wait_node_is_approve: taskDefinitionKey='approve' (expected 'approve')
+[2026-12-04T00:04:26+00:00] PASS flowable.complete_http: HTTP 200
+[2026-12-04T00:04:26+00:00] PASS flowable.exited_runtime: GET runtime/process-instances -> HTTP 404 (expected 404)
+[2026-12-04T00:04:26+00:00] PASS flowable.history_completed: state='completed'
+[2026-12-04T00:04:26+00:00] PASS flowable.history_end_node: endActivityId='end'
+[2026-12-04T00:04:26+00:00] PASS flowable.history_approve_executed: HTTP 200, approve endTime='2026-12-04T00:04:26.460Z'
+[2026-12-04T00:04:26+00:00] flowable deployment 44be2fc6-ef76-11f1-a992-0242ac110008 cascade delete -> HTTP 204
+[2026-12-04T00:04:26+00:00] PASS sutra.request_http_2xx: HTTP 200
+[2026-12-04T00:04:26+00:00] PASS sutra.instance_registered: instance_id=947b62e9-914e-4321-ad98-79d9e8773317
+[2026-12-04T00:04:26+00:00] PASS sutra.wait_row: waiting_event='UserTask_AwaitDecision|approval-hold|WAITING|MESSAGE'
+[2026-12-04T00:04:26+00:00] PASS sutra.decision_http_2xx: HTTP 200
+[2026-12-04T00:04:27+00:00] PASS sutra.terminal_at_set: instance_state.terminal_at NOT NULL
+[2026-12-04T00:04:27+00:00] PASS sutra.waiting_records_cleaned: WAITING rows remaining=0
+[2026-12-04T00:04:27+00:00] PASS sutra.alias_retired: alias_index.live='f' (expected 'f')
+[2026-12-04T00:04:27+00:00] PASS sutra.audit_history_complete: missing=[] seq=['INSTANCE_STARTED', 'NODE_LEFT:StartEvent_Request', 'NODE_ENTERED:UserTask_AwaitDecision', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_LEFT:UserTask_AwaitDecision', 'NODE_LEFT:EndEvent_Done', 'INSTANCE_COMPLETED']
+[2026-12-04T00:04:27+00:00] PASS sutra.audit_history_ordered: required events precede INSTANCE_COMPLETED in seq order
+[2026-12-04T00:04:27+00:00] wrote /Users/songzhankui/code/sutraflow/tests/flowable8-parity/evidence/par001-20261204-000426-ce6d0d20.json
+[2026-12-04T00:04:27+00:00] wrote /Users/songzhankui/code/sutraflow/tests/flowable8-parity/evidence/par001-20261204-000426-ce6d0d20.log
+[2026-12-04T00:04:27+00:00] PAR-001 result: PASS (20/20 checks)

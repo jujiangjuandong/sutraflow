@@ -3,9 +3,12 @@
 Reference: Flowable `8.0.0` @ `0779d68e5a3385b74d8acb8bc37901ff54513249`.
 Subject: Sutra upstream `v0.9.0` @ `1f6dbb9322691c8a1754f25befe2f37c9aaa0567`.
 
-Status legend: SUPPORTED / PARTIAL / MISSING / INCOMPATIBLE / NOT RUN /
-BLOCKED / ACCEPTED_DIVERGENCE. "Source" = file:line evidence in this repo;
-"Exec" = actually executed in SF00/SF01 (see evidence/sf00, evidence/sf01).
+Status legend (exactly one per row — no mixed states):
+SUPPORTED / PARTIAL / MISSING / INCOMPATIBLE / NOT RUN /
+ACCEPTED_DIVERGENCE / BLOCKED.
+"Source" = file:line evidence in this repo; "Exec" = actually executed in
+SF00/SF01/SF01-R (see evidence/sf00, evidence/sf01,
+tests/flowable8-parity/evidence).
 
 ## A. BPMN core
 
@@ -13,10 +16,10 @@ BLOCKED / ACCEPTED_DIVERGENCE. "Source" = file:line evidence in this repo;
 |---|---|---|---|---|---|
 | A1 | BPMN XML parse | bpmn-model parser | `sutra-bpmn/src/loader.rs` | SUPPORTED | tier-1 tests; conformance crate |
 | A2 | BPMN DI | full DI model | parse/render `bpmn-svg` | PARTIAL | DI consumed for layout; semantics unaffected |
-| A3 | XML security (XXE etc.) | hardened parser | `sutra-xsd` + serde-xml-rs; entity expansion not verified | NOT RUN | needs dedicated XXE test |
+| A3 | XML security (XXE etc.) | hardened parser | `sutra-xsd` + serde-xml-rs; entity expansion not verified | NOT RUN | needs dedicated XXE test (K6) |
 | A4 | Model validation | validator API | `sutra lint` package suite + loader rejects | PARTIAL | lint-core; no standalone validate API parity |
 | A5 | Process Definition / Deployment | ACT_RE_* | `.sutra` archive, content-hash `deploymentId` | SUPPORTED | exec: deploy + REGISTERED in SF00-03 |
-| A6 | Process Instance / Execution | execution tree | token executor, `instance_state` blob | SUPPORTED | exec: park/resume/terminal |
+| A6 | Process Instance / Execution | execution tree | token executor, `instance_state` blob | SUPPORTED | exec: park/resume/terminal (PAR-001 rerun) |
 | A7 | Token / Scope | token + scope hierarchy | executor token model | PARTIAL | scope model differs; subprocess scoping exists |
 | A8 | Business Key | supported | correlation alias (`<q:alias>`) | ACCEPTED_DIVERGENCE | alias_index table; semantics differ by design |
 | A9 | Process variables / local vars | hierarchical vars | `variables.rs`, data mapping | SUPPORTED | tier-1 + conformance |
@@ -33,8 +36,8 @@ BLOCKED / ACCEPTED_DIVERGENCE. "Source" = file:line evidence in this repo;
 | B3 | Inclusive | `InclusiveGateway` | SUPPORTED | model.rs:538 |
 | B4 | Event-based (first-wins) | `EventBasedGateway` | SUPPORTED | model.rs:391; first-wins at resume boundary |
 | B5 | Complex (N-of-M, FEEL) | `ComplexGateway{activation_condition}` | PARTIAL | model.rs:549; edge semantics vs Flowable untested |
-| B6 | Conditions | FEEL expressions | SUPPORTED | sutra-feel; NOT JUEL-compatible (by design) |
-| B7 | Loops / repeat | `StandardLoop`, MultiInstance | SUPPORTED | model.rs:567,556 |
+| B6 | Conditions | FEEL expressions | SUPPORTED | sutra-feel; NOT JUEL-compatible (by design, G2) |
+| B7 | Loops / repeat | `StandardLoop`, MultiInstance | PARTIAL | model.rs:567,556 — see D for MI depth |
 | B8 | Concurrent tokens / branch cancel | executor | PARTIAL | cancel on interrupting boundary tested; full matrix NOT RUN |
 | B9 | Deadlock / unjoinable | no explicit detection found | NOT RUN | needs fault-injection tests |
 
@@ -54,89 +57,150 @@ ENGINE-GAP-ANALYSIS §C and ROADMAP SF03.
 
 ## D. Multi-instance
 
-| # | Capability | Sutra | Status |
-|---|---|---|---|
-| D1 | Parallel / sequential MI | `MultiInstance{sequential}` | PARTIAL — structure exists |
-| D2 | collection / element variable | `loop_data_input_ref`, `input_data_item` | PARTIAL |
-| D3 | loopCardinality / completionCondition | present (FEEL) | PARTIAL |
-| D4 | nrOf* instance counters | not found in model | MISSING |
-| D5 | 会签/或签/顺序签 semantics | completion_condition only; no voting semantics | MISSING/PARTIAL |
-| D6 | dynamic add/remove sign, sibling cancel, per-instance vars, idempotent complete | not found | MISSING |
+| # | Capability | Sutra | Status | Evidence |
+|---|---|---|---|---|
+| D1 | Parallel / sequential MI node | `MultiInstance{sequential}` | PARTIAL | structure exists; execution semantics see D7/D8 |
+| D2 | collection / element variable | `loop_data_input_ref`, `input_data_item` | PARTIAL | executor.rs:4096-4228 |
+| D3 | loopCardinality / completionCondition | present (FEEL) | PARTIAL | executor.rs:4106-4139 |
+| D4 | nrOf* instance counters | not found in model | MISSING | — |
+| D5 | 会签/或签/顺序签 voting semantics | completion_condition only; no voting semantics | MISSING | — |
+| D6 | dynamic add/remove sign, sibling cancel, per-instance vars, idempotent complete | not found | MISSING | — |
+| D7 | `isSequential` honored at execution | parsed into the model (`model.rs:560`, `loader.rs:1685`) but the `Node::MultiInstance` arm destructures with `..` and drops it (`executor.rs:1497-1504`); `run_multi_instance` takes no `sequential` parameter (`executor.rs:4096-4105`) | MISSING | Agent 00 finding, source-verified |
+| D8 | parallel MI = concurrent executions | `run_multi_instance` is a `for` loop calling `execute_inner` per iteration (`executor.rs:4111-4123`); no token/execution fan-out — parallel MI is serialized inside a single pass | MISSING | Agent 00 finding, source-verified |
+| D9 | MI over userTask / persisted MI human tasks | `execute_inner` accepts only ServiceTask/ScriptTask/ManualTask/CallActivity/SubProcess; `UserTask` falls into the `other =>` fatal arm (`executor.rs:4291-4328`) — fails closed; no persisted MI task execution exists | MISSING | Agent 00 finding, source-verified |
 
 ## E. Dynamic state migration
 
-| # | Capability | Sutra | Status |
-|---|---|---|---|
-| E1 | Instance migration API | `POST /admin/instances/{id}/migrate`, `/admin/instances/migrate` (server.rs:1774-1779) + `sutra-engine/src/migrate.rs` node-index | PARTIAL — exists; semantic depth vs Flowable (arbitrary historic-node rollback, 1:N/N:1 execution moves, MI-state preservation) NOT RUN/needs matrix |
-| E2 | suspend/activate, terminate, withdraw | `InstanceSnapshot::of_suspended`, `/sutra/instances/{id}/cancel` | PARTIAL |
-| E3 | subprocess cascade, history immutability | audit append-only design | PARTIAL/NOT RUN |
+| # | Capability | Sutra | Status | Evidence |
+|---|---|---|---|---|
+| E1 | Instance migration API | `POST /admin/instances/{id}/migrate`, `/admin/instances/migrate` (server.rs:1774-1779) + `sutra-engine/src/migrate.rs` node-index | PARTIAL | exists; semantic depth vs Flowable (arbitrary historic-node rollback, 1:N/N:1 execution moves, MI-state preservation) NOT RUN — needs matrix (SF05) |
+| E2 | suspend/activate, terminate, withdraw | `InstanceSnapshot::of_suspended`, `/sutra/instances/{id}/cancel` | PARTIAL | mechanism present; scenario matrix partial |
+| E3 | subprocess cascade, history immutability | audit append-only design | PARTIAL | cascade matrix not executed |
 
 ## F. Events & subprocesses
 
-Message catch, timer catch, boundary (error/compensation/escalation/cancel/
-timer, interrupting flag), event subprocess (error-triggered), embedded/
-transaction/ad-hoc subprocess, call activity, terminate end — all present in
-`model.rs`. Signal events: **not found** in Node enum → MISSING. Conditional
-events: not found → MISSING. Compensation boundary kind exists; compensation
-handler semantics PARTIAL. External Task: `external_task` store + fetch-and-lock
-API exists → PARTIAL/SUPPORTED pending deeper test.
+| # | Capability | Sutra | Status | Evidence |
+|---|---|---|---|---|
+| F0 | message catch, timer catch, boundary events (error/compensation/escalation/cancel/timer, interrupting flag), error-triggered event subprocess, embedded/transaction/ad-hoc subprocess, call activity, terminate end | all present in `model.rs` `Node` enum + executor arms | PARTIAL | structure verified; per-kind scenario matrix partial |
+| F1 | signal events | no node kind in `Node` enum | MISSING | — |
+| F2 | conditional events | no node kind in `Node` enum | MISSING | — |
+| F3 | compensation boundary + handler | boundary kind exists; handler semantics partial | PARTIAL | — |
+| F4 | non-interrupting boundary variants | `cancelActivity` flag modeled; matrix tests partial | PARTIAL | executor.rs:1390-1399 |
+| F5 | external task (fetch-and-lock) | `external_task` store + fetch/complete/failure API | PARTIAL | deeper semantic test pending |
 
 ## G. DMN / FEEL
 
-`sutra-dmn` + `sutra-feel` are real crates (also published standalone).
-Decision tables, hit policy, DRG — PARTIAL pending TCK-level verification.
-FEEL is a Rust implementation — deliberately NOT JUEL-compatible
-(ACCEPTED_DIVERGENCE; security benefit: no JVM expression escape).
+| # | Capability | Sutra | Status | Evidence |
+|---|---|---|---|---|
+| G1 | DMN decision tables / hit policy / DRG | `sutra-dmn` crate (also published standalone) | PARTIAL | TCK-level verification pending (SF07) |
+| G2 | FEEL expressions | `sutra-feel` crate | PARTIAL | real implementation; deliberately NOT JUEL-compatible — ACCEPTED divergence by design |
 
 ## H. Jobs / async
 
-`timer_schedule` durable table, DB-lease leader-gated timer poller,
-`lease` table with heartbeat (`instance_state.last_heartbeat_at`),
-`dead_letter` + replay API, outbox dispatcher with destination concurrency.
-Async before/after activity semantics, job retry/backoff config surface —
-PARTIAL; multi-worker fencing via claim_owner — PARTIAL.
+| # | Capability | Sutra | Status | Evidence |
+|---|---|---|---|---|
+| H1 | durable timer schedule | `timer_schedule` table + DB-lease leader-gated poller | PARTIAL | verified live; retry/backoff surface limited |
+| H2 | lease + heartbeat + claim_owner fencing | `lease` table, `instance_state.last_heartbeat_at` | PARTIAL | multi-worker failover NOT RUN |
+| H3 | dead-letter store + replay API | `dead_letter` + admin replay | PARTIAL | replay execution NOT RUN |
+| H4 | outbox dispatcher | `outbox_entry` + destination concurrency | SUPPORTED | drained live in SF00-03 |
+| H5 | inbox dedup | `inbox_seen` | SUPPORTED | verified live |
+| H6 | async before/after activity + job retry/backoff config | not found / not exposed | MISSING | — |
 
 ## I. Transactions & event reliability
 
-Outbox (`outbox_entry`), inbox dedup (`inbox_seen`), durable audit spool +
-independent audit DB, dead-letter replay, alias conflict rejection — all
-verified live in SF00-03. Same atomicity guarantees as PigX P16-R整改 need
-per-scenario verification → mostly SUPPORTED at mechanism level; scenario
-matrix PARTIAL.
+| # | Capability | Sutra | Status | Evidence |
+|---|---|---|---|---|
+| I1 | outbox + inbox dedup + alias conflict rejection + dead-letter | all present, verified live | SUPPORTED | 409/500 RFC-7807 observed; SF00-03 |
+| I2 | audit independence | independent `sutra_audit` DB + durable on-disk spool | SUPPORTED | 9 audit_event rows; spool configured |
+| I3 | per-scenario atomicity/fault matrix (PigX P16-R-style) | mechanism level only | NOT RUN | scheduled SF06/SF08 |
+| I4 | "same atomicity guarantees" claim vs Flowable | plausible, unverified per-scenario | PARTIAL | — |
 
 ## J. Versioning & deployment
 
-Content-hash deploymentId, hot-deploy via watched dir, draining old
-deployments, instance migration API, RLS per deployment — SUPPORTED
-(deploy/register/terminal verified). Old-version retention policy configurable
-(retention sweeper). Re-start version persistence verified in SF00-03.
+| # | Capability | Sutra | Status | Evidence |
+|---|---|---|---|---|
+| J1 | content-hash deploymentId, hot-deploy via watched dir, draining old deployments, RLS per deployment | all present | SUPPORTED | deploy/register/terminal verified SF00-03 |
+| J2 | old-version retention policy | retention sweeper configurable | PARTIAL | sweeper execution NOT RUN |
+| J3 | instance migration API | see E1 | PARTIAL | — |
 
 ## K. Security & multi-tenancy
 
-Deployment-scoped RLS, BYPASSRLS startup refusal, admin auth (key or OIDC),
-secrets-by-reference (`env:`/`secret:`/`vault:` — literals rejected at
-package time), audit encryption keys (`data_key`, envelope encryption),
-GDPR erase endpoint. XXE/expression-sandbox/SSRF specifics → NOT RUN items.
-Tenant = deployment package label today; true multi-tenant identity model is
-a gap → PARTIAL.
+| # | Capability | Sutra | Status | Evidence |
+|---|---|---|---|---|
+| K1 | deployment-scoped RLS + BYPASSRLS startup refusal | `SUTRA.STARTUP.RLS_BYPASS_RISK` | SUPPORTED | verified live |
+| K2 | admin surface closed by default; auth-key or OIDC | `/admin/*` → 503 until configured | SUPPORTED | observed at startup |
+| K3 | secrets by reference only | `env:`/`secret:`/`${…}`/vendor schemes; literals rejected at package time | SUPPORTED | rule 6 + package validation |
+| K4 | audit encryption | `data_key` store, envelope encryption, blind index | PARTIAL | source-verified; live encryption NOT RUN |
+| K5 | tenant model beyond deployment label | tenant ≈ package label + RLS; no cross-tenant identity | MISSING | needs Identity Provider SPI (SF03-C) |
+| K6 | XXE / expression sandbox / SSRF probes | not verified | NOT RUN | dedicated tests needed (SF08) |
 
 ## L. API & SDK
 
-REST: health, deployments (+OpenAPI per deployment), instances
-(list/get/cancel), channels, external-tasks fetch-and-lock/complete/failure,
-admin deployments/instances/history/cancel/migrate/dead-letters/erase.
-No Task API (no tasks), no dedicated Job API, no Rust embedded SDK crate yet
-(engine is a lib `sutra-engine` — embeddable in principle). OpenAPI generated
-per deployment. Flowable-compat REST: not required this round.
+| # | Capability | Sutra | Status | Evidence |
+|---|---|---|---|---|
+| L1 | engine REST surface | health, deployments (+OpenAPI), instances list/get/cancel, channels, external-tasks fetch-and-lock/complete/failure, admin deployments/instances/history/cancel/migrate/dead-letters/erase | SUPPORTED | server.rs:925-1790 route table |
+| L2 | Task API | none — no task entity | MISSING | §C |
+| L3 | Job API | none — `timer_schedule` internal only | MISSING | — |
+| L4 | Rust embedded SDK | `sutra-engine` is a lib (embeddable in principle) | PARTIAL | no formal SDK crate |
+| L5 | OpenAPI coverage | generated per deployment | PARTIAL | no Task/Job surface to describe yet |
+| L6 | Flowable-compatible REST | not required this round | ACCEPTED_DIVERGENCE | out of scope by design |
+
+## M. Operations & performance
+
+| # | Capability | Sutra v0.9.0 | Status | Evidence |
+|---|---|---|---|---|
+| M1 | health live/ready probes | `/sutra/health/live`, `/sutra/health/ready` | SUPPORTED | live curl 200; readiness reflects deployment state |
+| M2 | package lifecycle ops | `sutra package` seal, watched-dir hot deploy/undeploy, content-hash deploymentId | SUPPORTED | SF00-03 + sutraflow-dev smoke CI |
+| M3 | schema migrations | `sutra migrate` → engine V1401, audit V206 | SUPPORTED | evidence/sf00 |
+| M4 | migration rollback / down-migration | no down path exercised | NOT RUN | — |
+| M5 | Prometheus metrics endpoint | none found in route table | MISSING | server.rs:925-1790 |
+| M6 | distributed tracing | OTLP opt-in | PARTIAL | source-verified; no live trace collected |
+| M7 | structured logging + redaction | JSON logs; `sutra-redactor-*` SPI; no secret leakage observed in dev logs | PARTIAL | redactor coverage unverified |
+| M8 | process restart & state recovery | SIGTERM mid-park → restart → resume → terminal | SUPPORTED | evidence/sf00/postgres-lifecycle.md |
+| M9 | leader election / multi-worker fencing | `lease` + `claim_owner` + heartbeat; leader-gated timer poller | PARTIAL | multi-node failover NOT RUN |
+| M10 | durable timers ops surface | `timer_schedule` + poller; retry/backoff config limited | PARTIAL | see H1/H6 |
+| M11 | dead-letter ops | `dead_letter` store + replay API | PARTIAL | replay execution NOT RUN (H3) |
+| M12 | audit durability | independent audit DB + durable on-disk spool; append-only | SUPPORTED | 9 audit_event rows; spool configured |
+| M13 | GDPR erase | `POST /admin/subjects/erase` | PARTIAL | route exists; execution NOT RUN |
+| M14 | retention & cleanup | terminal retention sweeper configurable; outbox/inbox drained observed | PARTIAL | sweeper execution NOT RUN (J2) |
+| M15 | backup / restore | no documented or exercised procedure | NOT RUN | — |
+| M16 | engine binary upgrade path | package hot-deploy verified; binary upgrade/rollback NOT RUN | PARTIAL | — |
+| M17 | horizontal scale (multi-node engine) | lease/claim_owner design only | PARTIAL | — |
+| M18 | load / soak / latency numbers | none measured | NOT RUN | deferred to SF12 |
+| M19 | capacity management | `capacity_pool`/`capacity_slot`/`capacity_session_end` tables exist | PARTIAL | schema only; semantics unverified |
+| M20 | config & package validation | `sutra lint`, secret-literal rejection, contract checks | SUPPORTED | tier-1 + package validation |
+| M21 | secret lifecycle ops | `env:`/`secret:`/vendor refs; `sutra crypto` KEK-wrap provisioning | PARTIAL | rotation NOT RUN |
+| M22 | deployment-scoped RLS | per-deployment policies; BYPASSRLS startup refusal | SUPPORTED | verified live (K1) |
+| M23 | multi-tenant identity ops | tenant ≈ deployment label; no cross-tenant identity model | MISSING | needs Identity Provider SPI (SF03-C, K5) |
+| M24 | alerting / SLO runbooks | none | MISSING | — |
 
 ## N. Long-term
 
-CMMN / Event Registry / Forms / simulation / Flowable-UI-equivalent console:
-absent → MISSING (planned SF09+).
+| # | Capability | Sutra | Status |
+|---|---|---|---|
+| N1 | CMMN / Event Registry / Forms / simulation / Flowable-UI-equivalent console | absent | MISSING (planned SF09+) |
 
-## Status statistics (SF01 snapshot)
+## Status statistics (exact counts over numbered rows)
 
-- SUPPORTED: ~14 · PARTIAL: ~22 · MISSING: ~15 · NOT RUN: ~8 ·
-  ACCEPTED_DIVERGENCE: ~2 · INCOMPATIBLE: 0 confirmed · BLOCKED: 0
-- Headline P0: Human Task entity (C0–C13), Multi-instance voting/dynamic
-  semantics (D4–D6), migration depth (E1), signal/conditional events (F).
+- A: 12 rows — SUPPORTED 5, PARTIAL 5, NOT RUN 1, ACCEPTED_DIVERGENCE 1
+- B: 9 rows — SUPPORTED 6, PARTIAL 2, NOT RUN 1
+- C: 4 rows — MISSING 4
+- D: 9 rows — PARTIAL 3, MISSING 6
+- E: 3 rows — PARTIAL 3
+- F: 6 rows — PARTIAL 4, MISSING 2
+- G: 2 rows — PARTIAL 2
+- H: 6 rows — SUPPORTED 2, PARTIAL 3, MISSING 1
+- I: 4 rows — SUPPORTED 2, NOT RUN 1, PARTIAL 1
+- J: 3 rows — SUPPORTED 1, PARTIAL 2
+- K: 6 rows — SUPPORTED 3, PARTIAL 1, MISSING 1, NOT RUN 1
+- L: 6 rows — SUPPORTED 1, MISSING 2, PARTIAL 2, ACCEPTED_DIVERGENCE 1
+- M: 24 rows — SUPPORTED 7, PARTIAL 11, NOT RUN 3, MISSING 3
+- N: 1 row — MISSING 1
+
+Totals (95 numbered rows):
+SUPPORTED 27 · PARTIAL 39 · MISSING 20 · NOT RUN 7 ·
+ACCEPTED_DIVERGENCE 2 · INCOMPATIBLE 0 · BLOCKED 0
+
+Headline P0: Human Task entity (C0–C13), Multi-instance execution depth —
+`sequential` ignored, no concurrent executions, no MI userTask (D4–D9),
+migration depth (E1), signal/conditional events (F1–F2).

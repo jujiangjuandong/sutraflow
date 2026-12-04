@@ -26,7 +26,7 @@ Key files inspected:
 | Audit independence | 9 `audit_event` rows in `sutra_audit` DB; spool dir configured |
 | Alias conflict / uncorrelated relay | 409 `SUTRA.INBOUND.ALIAS_CONFLICT_REJECT`, 500 `SUTRA.RUNTIME.RELAY.CORRELATION_NOT_FOUND` (RFC-7807) |
 | RLS enforcement | startup refusal on BYPASSRLS role; per-deployment RLS policies in `\d` output |
-| Flowable 8 reference runs | `tests/flowable8-parity/evidence/par001-flowable8.log`, `par001-result.md` |
+| Flowable 8 reference runs | `tests/flowable8-parity/evidence/par001-flowable8.log`, `par001-result.md`, machine run `par001-20261204-000426-ce6d0d20.{json,log}` (20/20 PASS; Flowable=H2, SutraFlow=PG16) |
 
 ## NOT RUN / unverified items (explicit)
 
