@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="par009-defs" targetNamespace="http://sutraflow/parity">
+  <bpmn:process id="par009-subscope" name="PAR-009 subprocess variable scope" isExecutable="true">
+    <bpmn:startEvent id="Start"><bpmn:outgoing>f1</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="InnerScope"/>
+    <bpmn:subProcess id="InnerScope" name="Inner scope">
+      <bpmn:incoming>f1</bpmn:incoming><bpmn:outgoing>f2</bpmn:outgoing>
+      <bpmn:startEvent id="SubStart"><bpmn:outgoing>fs1</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:sequenceFlow id="fs1" sourceRef="SubStart" targetRef="InnerWait"/>
+      <bpmn:userTask id="InnerWait" name="Inner wait"><bpmn:incoming>fs1</bpmn:incoming>
+        <bpmn:outgoing>fs2</bpmn:outgoing></bpmn:userTask>
+      <bpmn:sequenceFlow id="fs2" sourceRef="InnerWait" targetRef="SubEnd"/>
+      <bpmn:endEvent id="SubEnd"><bpmn:incoming>fs2</bpmn:incoming></bpmn:endEvent>
+    </bpmn:subProcess>
+    <bpmn:sequenceFlow id="f2" sourceRef="InnerScope" targetRef="ParentWait"/>
+    <bpmn:userTask id="ParentWait" name="Parent wait"><bpmn:incoming>f2</bpmn:incoming>
+      <bpmn:outgoing>f3</bpmn:outgoing></bpmn:userTask>
+    <bpmn:sequenceFlow id="f3" sourceRef="ParentWait" targetRef="End"/>
+    <bpmn:endEvent id="End"><bpmn:incoming>f3</bpmn:incoming></bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

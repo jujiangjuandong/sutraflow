@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  id="par006-defs" targetNamespace="http://sutraflow/parity">
+  <bpmn:process id="par006-parwaits" name="PAR-006 two parallel waits" isExecutable="true">
+    <bpmn:startEvent id="Start"><bpmn:outgoing>f1</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="Fork"/>
+    <bpmn:parallelGateway id="Fork"><bpmn:incoming>f1</bpmn:incoming>
+      <bpmn:outgoing>f2a</bpmn:outgoing><bpmn:outgoing>f2b</bpmn:outgoing></bpmn:parallelGateway>
+    <bpmn:sequenceFlow id="f2a" sourceRef="Fork" targetRef="TaskA"/>
+    <bpmn:sequenceFlow id="f2b" sourceRef="Fork" targetRef="TaskB"/>
+    <bpmn:userTask id="TaskA" name="Wait A"><bpmn:incoming>f2a</bpmn:incoming><bpmn:outgoing>f3a</bpmn:outgoing></bpmn:userTask>
+    <bpmn:sequenceFlow id="f3a" sourceRef="TaskA" targetRef="EndA"/>
+    <bpmn:endEvent id="EndA"><bpmn:incoming>f3a</bpmn:incoming></bpmn:endEvent>
+    <bpmn:userTask id="TaskB" name="Wait B"><bpmn:incoming>f2b</bpmn:incoming><bpmn:outgoing>f3b</bpmn:outgoing></bpmn:userTask>
+    <bpmn:sequenceFlow id="f3b" sourceRef="TaskB" targetRef="EndB"/>
+    <bpmn:endEvent id="EndB"><bpmn:incoming>f3b</bpmn:incoming></bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:q="urn:sutra:q:1.0"
+                  id="Definitions_par007" targetNamespace="urn:sutra:parity:par007:1.0.0">
+  <bpmn:process id="par007-timer-int" name="PAR-007 interrupting timer boundary" isExecutable="true">
+    <bpmn:extensionElements><q:audit/></bpmn:extensionElements>
+    <bpmn:startEvent id="Start">
+      <bpmn:extensionElements>
+        <q:source channel="par7-start"/>
+        <q:alias name="e2eId" expression="payload.e2eId" unique="true" onConflict="correlate"/>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="WaitTask"/>
+    <bpmn:userTask id="WaitTask" name="Wait for decision">
+      <bpmn:extensionElements><q:source channel="par7-decide"/></bpmn:extensionElements>
+      <bpmn:incoming>f1</bpmn:incoming><bpmn:outgoing>f2</bpmn:outgoing></bpmn:userTask>
+    <bpmn:boundaryEvent id="TimerB" name="timeout" attachedToRef="WaitTask">
+      <bpmn:outgoing>f3</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerB_Timer">
+        <bpmn:timeDuration>PT3S</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="f2" sourceRef="WaitTask" targetRef="EndOnTime"/>
+    <bpmn:endEvent id="EndOnTime"><bpmn:incoming>f2</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="f3" sourceRef="TimerB" targetRef="EndLate"/>
+    <bpmn:endEvent id="EndLate"><bpmn:incoming>f3</bpmn:incoming></bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

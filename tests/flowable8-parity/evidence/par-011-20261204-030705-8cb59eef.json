@@ -1,0 +1,78 @@
+{
+  "scenario": "PAR-011",
+  "title": "MI userTask unsupported (real behavior)",
+  "run_id": "par-011-20261204-030705-8cb59eef",
+  "observations": {
+    "fb_wait": [
+      "MIUser",
+      "MIUser"
+    ],
+    "su_failed": false,
+    "su_terminal": false,
+    "su_audit": [
+      "INSTANCE_STARTED",
+      "NODE_LEFT:Start",
+      "NODE_ENTERED:MIUser",
+      "INSTANCE_SUSPENDED"
+    ],
+    "su_failure_code": ""
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par011-mi-user.sutra -> dep-a968d6c9b5b61c7d85b8d000"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.two_mi_tasks",
+      "status": "PASS",
+      "detail": "['MIUser', 'MIUser']"
+    },
+    {
+      "name": "fb.runtime_gone",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "su.start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "su.instance_found",
+      "status": "PASS",
+      "detail": "iid=6dd3a8a7-4f3a-4287-a2b3-d6ab0dabb50d"
+    },
+    {
+      "name": "su.settled",
+      "status": "FAIL",
+      "detail": "FAILED or terminal"
+    },
+    {
+      "name": "su.explicit_failure",
+      "status": "FAIL",
+      "detail": "INSTANCE_FAILED=False terminal=False (must error, not silently skip)"
+    },
+    {
+      "name": "su.failure_code_present",
+      "status": "FAIL",
+      "detail": "code="
+    }
+  ],
+  "result": "FAIL",
+  "failed_checks": [
+    "su.settled",
+    "su.explicit_failure",
+    "su.failure_code_present"
+  ]
+}

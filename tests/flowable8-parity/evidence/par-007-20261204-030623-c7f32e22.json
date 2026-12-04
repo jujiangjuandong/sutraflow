@@ -1,0 +1,98 @@
+{
+  "scenario": "PAR-007",
+  "title": "interrupting timer boundary",
+  "run_id": "par-007-20261204-030623-c7f32e22",
+  "observations": {
+    "fb_end": "EndLate",
+    "fb_state": "completed",
+    "fb_activities": [
+      "Start",
+      "TimerB",
+      "WaitTask",
+      "f1",
+      "f3",
+      "EndLate"
+    ],
+    "su_audit": [
+      "INSTANCE_STARTED",
+      "NODE_LEFT:Start",
+      "NODE_ENTERED:WaitTask",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "NODE_ENTERED:WaitTask",
+      "NODE_LEFT:TimerB",
+      "NODE_LEFT:WaitTask",
+      "NODE_LEFT:EndLate",
+      "INSTANCE_COMPLETED"
+    ]
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par007-timer-int.sutra -> dep-c614ca8172a1b99719ee66e6"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.wait",
+      "status": "PASS",
+      "detail": "['WaitTask']"
+    },
+    {
+      "name": "fb.timer_fired_runtime_gone",
+      "status": "PASS",
+      "detail": "instance ended by timer"
+    },
+    {
+      "name": "fb.end_late",
+      "status": "PASS",
+      "detail": "endActivityId=EndLate state=completed"
+    },
+    {
+      "name": "fb.wait_task_cancelled",
+      "status": "PASS",
+      "detail": "activities=['Start', 'TimerB', 'WaitTask', 'f1', 'f3', 'EndLate']"
+    },
+    {
+      "name": "sutra.post_par7-start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.instance_found",
+      "status": "PASS",
+      "detail": "iid=aa306945-1cdb-4525-8dc0-1fa8ccecfc45"
+    },
+    {
+      "name": "su.wait",
+      "status": "PASS",
+      "detail": "['WaitTask']"
+    },
+    {
+      "name": "su.timer_fired_terminal",
+      "status": "PASS",
+      "detail": "terminal via timer boundary"
+    },
+    {
+      "name": "su.end_late",
+      "status": "PASS",
+      "detail": "['INSTANCE_STARTED', 'NODE_LEFT:Start', 'NODE_ENTERED:WaitTask', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_ENTERED:WaitTask', 'NODE_LEFT:TimerB', 'NODE_LEFT:WaitTask', 'NODE_LEFT:EndLate', 'INSTANCE_COMPLETED']"
+    },
+    {
+      "name": "su.wait_cleaned",
+      "status": "PASS",
+      "detail": "waits=[]"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

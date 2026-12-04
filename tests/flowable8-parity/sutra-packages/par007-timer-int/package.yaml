@@ -1,0 +1,6 @@
+labels:
+  "module": "par007_timer_int"
+  "tenant": "parity"
+  "version": "1.0.0"
+engine:
+  minContract: 1

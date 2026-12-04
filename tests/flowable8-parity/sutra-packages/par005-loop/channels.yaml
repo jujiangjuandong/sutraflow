@@ -1,0 +1,20 @@
+# SF02 probe channels — codec-less JSON; dev-only apikey (test fixture).
+channels:
+  - name: par5-start
+    transport: http
+    bind: "POST /channels/par5-start"
+    codec: json
+    auth:
+      scheme: apikey
+      apikey:
+        value: parity-probe-key
+        header: X-Api-Key
+  - name: par5-review
+    transport: http
+    bind: "POST /channels/par5-review"
+    codec: json
+    auth:
+      scheme: apikey
+      apikey:
+        value: parity-probe-key
+        header: X-Api-Key

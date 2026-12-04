@@ -1,0 +1,130 @@
+{
+  "scenario": "PAR-006",
+  "title": "two parallel waits (no join)",
+  "run_id": "par-006-20261204-030617-52caa4c4",
+  "observations": {
+    "fb_after_A": [
+      "TaskB"
+    ],
+    "fb_end_activities": [
+      "EndA",
+      "EndB",
+      "Fork",
+      "Start",
+      "TaskA",
+      "TaskB",
+      "f1",
+      "f2a",
+      "f2b",
+      "f3a",
+      "f3b"
+    ],
+    "su_after_A": [
+      "TaskB"
+    ],
+    "su_audit": [
+      "INSTANCE_STARTED",
+      "NODE_LEFT:Start",
+      "NODE_ENTERED:TaskA",
+      "NODE_ENTERED:TaskB",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "NODE_LEFT:TaskA",
+      "NODE_LEFT:EndA",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "NODE_LEFT:TaskB",
+      "NODE_LEFT:EndB",
+      "INSTANCE_COMPLETED"
+    ]
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par006-parwaits.sutra -> dep-242a0be8b9baaeaa9245f20a"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.both_wait",
+      "status": "PASS",
+      "detail": "['TaskA', 'TaskB']"
+    },
+    {
+      "name": "fb.still_waiting_B",
+      "status": "PASS",
+      "detail": "['TaskB']"
+    },
+    {
+      "name": "fb.not_ended_after_A",
+      "status": "PASS",
+      "detail": "instance must still be running"
+    },
+    {
+      "name": "fb.runtime_gone",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "fb.both_ends",
+      "status": "PASS",
+      "detail": "['EndA', 'EndB', 'Fork', 'Start', 'TaskA', 'TaskB', 'f1', 'f2a', 'f2b', 'f3a', 'f3b']"
+    },
+    {
+      "name": "sutra.post_par6-start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.instance_found",
+      "status": "PASS",
+      "detail": "iid=da25bb35-04b1-4973-92d5-6d263d82275d"
+    },
+    {
+      "name": "su.both_wait",
+      "status": "PASS",
+      "detail": "['TaskA', 'TaskB']"
+    },
+    {
+      "name": "su.resume_a_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "su.still_waiting_B",
+      "status": "PASS",
+      "detail": "['TaskB']"
+    },
+    {
+      "name": "su.not_terminal_after_A",
+      "status": "PASS",
+      "detail": "terminal_at must be unset"
+    },
+    {
+      "name": "su.resume_b_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.terminal",
+      "status": "PASS",
+      "detail": "instance_state.terminal_at"
+    },
+    {
+      "name": "su.both_ends",
+      "status": "PASS",
+      "detail": "['INSTANCE_STARTED', 'NODE_LEFT:Start', 'NODE_ENTERED:TaskA', 'NODE_ENTERED:TaskB', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_LEFT:TaskA', 'NODE_LEFT:EndA', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_LEFT:TaskB', 'NODE_LEFT:EndB', 'INSTANCE_COMPLETED']"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

@@ -11,10 +11,15 @@ normalized away.
 - `fixtures/` — shared BPMN 2.0 XML usable by both engines.
 - `scenarios/` — numbered scenario definitions (`PAR-NNN`); reserved for
   per-scenario spec files (PAR-001 is specified in this README).
-- `runners/` — scenario drivers. Currently `run-par001.sh` (self-contained;
-  emits normalized JSON observations + per-assertion results).
-- `evidence/` — captured run outputs (`par001-*.json`, `par001-*.log`) and
-  diff reports (`par001-result.md`).
+- `runners/` — scenario drivers: `run-par001.sh` (PAR-001) and
+  `sf02_probes.py` + `lib_probe.py` (SF02 semantic probes PAR-002…PAR-011).
+- `sutra-packages/` — SutraFlow `.sutra` package sources for the probes
+  (codec-less JSON channels, dev-only apikey — test fixtures only).
+- `evidence/` — captured run outputs (`par001-*.json`, `par-*.{json,log}`)
+  and diff reports (`par001-result.md`).
+- Results matrix: `docs/SF02-PROBE-MATRIX.md`; identity ADR:
+  `docs/SF02-EXECUTION-IDENTITY-ADR.md`; transaction boundaries:
+  `docs/SF02-TRANSACTION-BOUNDARIES.md`.
 
 ## Persistence note (read before comparing)
 
@@ -58,6 +63,22 @@ docker run -d --name flowable-parity -p 18081:8080 flowable/flowable-rest:8.0.0
 current revision); exit 1 = assertion failure, 2 = infrastructure failure.
 Each run uses a unique business key / E2E id, so it is safe to re-run; the
 Flowable deployment is cascade-deleted afterwards.
+
+## SF02 semantic probes (PAR-002 … PAR-011)
+
+```bash
+python3 runners/sf02_probes.py            # all scenarios
+python3 runners/sf02_probes.py PAR-004    # one scenario
+```
+
+Each scenario deploys a Flowable fixture (`fixtures/parNNN-*.bpmn20.xml`)
+and a SutraFlow package (`sutra-packages/parNNN-*/`, sealed with
+`sutra package` and dropped into the watched packages dir), drives both
+engines through the same semantics, and asserts normalized observations —
+wait node identity, join behavior, terminal state, audit/history sequence,
+variable scope, multi-instance execution counts. Every check is recorded;
+exit 0 only if all pass. FAIL checks are recorded divergences (see
+`docs/SF02-PROBE-MATRIX.md`), not harness errors.
 
 Scenario results are recorded in `evidence/`; a scenario only counts as
 PASS when both engines reach the same normalized terminal observation, or the
