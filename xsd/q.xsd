@@ -984,7 +984,7 @@
         &lt;q:task&gt; names no @assignee, @candidateUsers and no @candidateGroups is a load
         error too (SUTRA.CONFIG.BPMN.TASK.NO_CANDIDATES): nobody could ever claim it.
 
-        Every attribute is optional and its value is either a literal or a ${feel} expression
+        Every attribute is optional and its value is either a literal or a `${…}` FEEL expression
         evaluated ONCE against the instance variables when the task is created. @assignee is a
         single user; @candidateUsers / @candidateGroups are comma-separated lists whose items
         may each be a literal or an expression (an expression evaluating to a list expands).

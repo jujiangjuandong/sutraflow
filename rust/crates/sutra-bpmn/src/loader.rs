@@ -1736,7 +1736,7 @@ fn reject_loop_characteristics(
 
 /// Parse the `<q:task>` managed-task binding on a `<userTask>` (SF03-A). At most one
 /// `<q:task>` element is allowed; every attribute is optional raw text (literal or
-/// `${feel}`). `@priority` must be an integer 0–100 or an expression; `@dueDate` /
+/// `${…}`). `@priority` must be an integer 0–100 or an expression; `@dueDate` /
 /// `@followUpDate` must be an RFC 3339 literal or an expression — anything else fails closed.
 fn parse_task_binding(
     fe: &XmlElement,
@@ -1776,7 +1776,7 @@ fn parse_task_binding(
                 codes::CONFIG_BPMN_TASK_INVALID,
                 format!(
                     "<q:task> on <userTask> {task_id} in process '{process_id}' has \
-                     @priority '{p}' — expected an integer 0–100 or a ${{feel}} expression."
+                     @priority '{p}' — expected an integer 0–100 or a `${{…}}` FEEL expression."
                 ),
             ));
         }
@@ -1791,7 +1791,7 @@ fn parse_task_binding(
                     codes::CONFIG_BPMN_TASK_INVALID,
                     format!(
                         "<q:task> on <userTask> {task_id} in process '{process_id}' has \
-                         {label} '{v}' — expected an RFC 3339 timestamp or a ${{feel}} \
+                         {label} '{v}' — expected an RFC 3339 timestamp or a `${{…}}` FEEL \
                          expression."
                     ),
                 ));
@@ -1808,7 +1808,7 @@ fn parse_task_binding(
     }))
 }
 
-/// Whether a `<q:task>`/binding attribute value is a `${feel}` expression (vs a literal).
+/// Whether a `<q:task>`/binding attribute value is a ``${…}` FEEL expression (vs a literal).
 fn is_expression(value: &str) -> bool {
     value.trim().starts_with("${") && value.trim().ends_with('}')
 }

@@ -323,7 +323,7 @@ pub struct BpmnImport {
 
 /// The managed human-task binding (`<q:task>` on a `<bpmn:userTask>`, SF03-A —
 /// `docs/SF03-HUMAN-TASK-ADR.md`). Every attribute is OPTIONAL raw text: a literal or a
-/// `${feel}` expression evaluated once against the instance variables when the task is
+/// `${…}` FEEL expression evaluated once against the instance variables when the task is
 /// created. `candidateUsers`/`candidateGroups` are comma-separated lists whose items may
 /// each be a literal or an expression (an expression evaluating to a list expands).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -334,9 +334,9 @@ pub struct TaskBinding {
     pub candidate_users: Vec<String>,
     /// Candidate group list (raw items, pre-split).
     pub candidate_groups: Vec<String>,
-    /// Priority literal or `${feel}` — integer 0–100, default 50.
+    /// Priority literal or `${…}` FEEL — integer 0–100, default 50.
     pub priority: Option<String>,
-    /// Due instant: RFC 3339 literal or `${feel}` resolving to a string/datetime.
+    /// Due instant: RFC 3339 literal or `${…}` FEEL resolving to a string/datetime.
     pub due_date: Option<String>,
     /// Follow-up instant, same shape as `due_date`.
     pub follow_up_date: Option<String>,

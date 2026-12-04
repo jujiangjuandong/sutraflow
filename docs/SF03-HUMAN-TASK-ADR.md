@@ -43,10 +43,10 @@ Rules (enforced at load, `SUTRA.CONFIG.BPMN.*`):
   load error (`SUTRA.CONFIG.BPMN.TASK.NO_CANDIDATES`), because a task
   nobody can ever claim is a guaranteed stuck instance.
 - `assignee`/`candidateUsers`/`candidateGroups` accept a comma-separated
-  list of literals or `${feel}` expressions evaluated once at task
+  list of literals or ``${…}` FEEL expressions evaluated once at task
   creation against the instance variables (same evaluator seam as
   conditions). `priority` is an integer 0–100 (default 50). `dueDate` /
-  `followUpDate` are RFC 3339 literals or `${feel}` expressions resolving
+  `followUpDate` are RFC 3339 literals or ``${…}` FEEL expressions resolving
   to a string/datetime.
 - `xsd/q.xsd` gains the `TaskType` — a semver-minor addition to the `q:`
   vocabulary (new element, no existing attribute changes).

@@ -98,7 +98,7 @@ pub const CONFIG_BPMN_TASK_NO_CANDIDATES: &str = "SUTRA.CONFIG.BPMN.TASK.NO_CAND
 /// ad-hoc/event sub-process, multi-instance, call activity).
 pub const CONFIG_BPMN_TASK_NOT_APPLICABLE: &str = "SUTRA.CONFIG.BPMN.TASK.NOT_APPLICABLE";
 /// A `<q:task>` attribute is malformed: `@priority` not an integer in 0–100, or a date
-/// attribute that is neither an RFC 3339 literal nor a `${feel}` expression.
+/// attribute that is neither an RFC 3339 literal nor a `${…}` FEEL expression.
 pub const CONFIG_BPMN_TASK_INVALID: &str = "SUTRA.CONFIG.BPMN.TASK.INVALID";
 
 // ---- <q:retry> (per-task retry policy) -------------------------------------------------------

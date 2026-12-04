@@ -190,7 +190,7 @@ pub enum StatefulExecResult {
 }
 
 /// One managed human task a pass parked at (SF03-A). Every field is already evaluated
-/// against the instance variables — literals pass through, `${feel}` expressions resolve
+/// against the instance variables — literals pass through, `${…}` FEEL expressions resolve
 /// once at task creation. The dispatch layer stamps `tenant`/`process_version` from the
 /// channel binding's package labels before the commit.
 #[derive(Debug, Clone, PartialEq)]
@@ -4835,7 +4835,7 @@ impl TokenExecutor {
         Ok(())
     }
 
-    /// Evaluate one `<q:task>` scalar field: a literal passes through; a `${feel}`
+    /// Evaluate one `<q:task>` scalar field: a literal passes through; a `${…}` FEEL
     /// expression resolves once against the instance variables and stringifies.
     fn eval_task_field(&self, raw: &str, vars: &Variables, what: &str) -> Result<String, Signal> {
         let trimmed = raw.trim();
@@ -4856,7 +4856,7 @@ impl TokenExecutor {
     }
 
     /// Evaluate one item of a `<q:task>` candidate list: a literal stays a single entry; a
-    /// `${feel}` expression may resolve to a scalar (one entry) or a list (expanded).
+    /// `${…}` FEEL expression may resolve to a scalar (one entry) or a list (expanded).
     fn eval_task_list_item(
         &self,
         raw: &str,
@@ -4891,7 +4891,7 @@ impl TokenExecutor {
     }
 
     /// Evaluate `<q:task @priority>`: a literal integer (loader-validated 0–100) or a
-    /// `${feel}` expression resolving to a number/integer in range.
+    /// `${…}` FEEL expression resolving to a number/integer in range.
     fn eval_task_priority(&self, raw: &str, vars: &Variables) -> Result<i32, Signal> {
         let trimmed = raw.trim();
         if !(trimmed.starts_with("${") && trimmed.ends_with('}')) {
