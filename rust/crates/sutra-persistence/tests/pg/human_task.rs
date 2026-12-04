@@ -373,3 +373,217 @@ async fn due_and_follow_up_dates_round_trip() {
     assert_eq!(row.due_date, task.due_date);
     assert_eq!(row.follow_up_date, task.follow_up_date);
 }
+
+// ===== SF03-B: query surface — list_page/count_page, comments, identity links =====
+
+use sutra_persistence::stores::HumanTaskFilter;
+
+fn filter() -> HumanTaskFilter {
+    HumanTaskFilter::default()
+}
+
+#[tokio::test]
+async fn list_page_filters_by_status_tenant_node_instance_and_name() {
+    let pool = fresh_pool().await;
+    let dep = dep_a();
+    let store = PgHumanTaskStore::new(pool.clone());
+    let instance = Uuid::new_v4();
+
+    // Two OPEN tasks on the same instance (different nodes), one ASSIGNED, one other tenant.
+    let mut t1 = new_task(instance);
+    t1.node_id = "Alpha".into();
+    t1.name = "Alpha review".into();
+    let id1 = create(&pool, &dep, &t1).await;
+    let mut t2 = new_task(instance);
+    t2.activity_instance_id = format!("{instance}:2");
+    t2.node_id = "Beta".into();
+    t2.name = "Beta sign-off".into();
+    t2.assignee = Some("ann".into());
+    let id2 = create(&pool, &dep, &t2).await;
+    let mut t3 = new_task(Uuid::new_v4());
+    t3.node_id = "Alpha".into();
+    t3.name = "Alpha review".into();
+    t3.tenant_id = "t2".into();
+    create(&pool, &dep, &t3).await;
+
+    // Status split: OPEN vs ASSIGNED.
+    let open = store
+        .list_page(
+            &dep,
+            &HumanTaskFilter {
+                statuses: vec![TASK_OPEN.into()],
+                ..filter()
+            },
+            50,
+            0,
+        )
+        .await
+        .unwrap();
+    assert!(open.iter().any(|t| t.task_id == id1));
+    assert!(!open.iter().any(|t| t.task_id == id2));
+
+    // Tenant scope: t2's task is invisible under the default (no) tenant filter? — the
+    // filter's tenant_id is Option; the API always sets it. t1/t2 carry tenant "t1".
+    let t1only = store
+        .list_page(
+            &dep,
+            &HumanTaskFilter {
+                tenant_id: Some("t1".into()),
+                ..filter()
+            },
+            50,
+            0,
+        )
+        .await
+        .unwrap();
+    assert!(t1only.iter().all(|t| t.tenant_id == "t1"));
+    assert_eq!(t1only.len(), 2);
+
+    // Node + instance + name filters compose.
+    let page = store
+        .list_page(
+            &dep,
+            &HumanTaskFilter {
+                tenant_id: Some("t1".into()),
+                node_id: Some("Alpha".into()),
+                instance_id: Some(instance),
+                name_contains: Some("alpha".into()),
+                ..filter()
+            },
+            50,
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].task_id, id1);
+
+    // involved_user = assignee OR owner; candidate_user = unassigned + candidate match.
+    let involved = store
+        .list_page(
+            &dep,
+            &HumanTaskFilter {
+                tenant_id: Some("t1".into()),
+                involved_user: Some("ann".into()),
+                ..filter()
+            },
+            50,
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(involved.len(), 1);
+    assert_eq!(involved[0].task_id, id2);
+
+    let cand = store
+        .list_page(
+            &dep,
+            &HumanTaskFilter {
+                tenant_id: Some("t1".into()),
+                candidate_user: Some("bob".into()),
+                ..filter()
+            },
+            50,
+            0,
+        )
+        .await
+        .unwrap();
+    // id1 is OPEN/unassigned with bob a candidate_user; id2 is assigned → excluded.
+    assert_eq!(cand.len(), 1);
+    assert_eq!(cand[0].task_id, id1);
+
+    // count_page agrees with list_page.
+    let total = store
+        .count_page(
+            &dep,
+            &HumanTaskFilter {
+                tenant_id: Some("t1".into()),
+                ..filter()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(total, 2);
+}
+
+#[tokio::test]
+async fn list_page_paginates_newest_first() {
+    let pool = fresh_pool().await;
+    let dep = dep_a();
+    let store = PgHumanTaskStore::new(pool.clone());
+    let instance = Uuid::new_v4();
+    for i in 0..3 {
+        let mut t = new_task(instance);
+        t.activity_instance_id = format!("{instance}:{}", i + 10);
+        t.name = format!("Task {i}");
+        create(&pool, &dep, &t).await;
+    }
+    let page1 = store.list_page(&dep, &filter(), 2, 0).await.unwrap();
+    let page2 = store.list_page(&dep, &filter(), 2, 2).await.unwrap();
+    assert_eq!(page1.len(), 2);
+    assert_eq!(page2.len(), 1);
+    // Newest first, no overlap across pages.
+    let ids: std::collections::BTreeSet<_> = page1
+        .iter()
+        .chain(page2.iter())
+        .map(|t| t.task_id)
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert!(page1[0].created_at >= page1[1].created_at);
+}
+
+#[tokio::test]
+async fn comments_and_identity_links_round_trip_in_order() {
+    let pool = fresh_pool().await;
+    let dep = dep_a();
+    let store = PgHumanTaskStore::new(pool.clone());
+    let task_id = create(&pool, &dep, &new_task(Uuid::new_v4())).await;
+
+    {
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(
+            PgHumanTaskStore::add_comment_in(&mut conn, &dep, task_id, "ann", "first")
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            PgHumanTaskStore::add_comment_in(&mut conn, &dep, task_id, "bob", "second")
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            PgHumanTaskStore::add_identity_link_in(&mut conn, &dep, task_id, "USER", "carol")
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            PgHumanTaskStore::add_identity_link_in(&mut conn, &dep, task_id, "GROUP", "finance")
+                .await
+                .unwrap(),
+            2
+        );
+    }
+
+    let comments = store.comments(&dep, task_id).await.unwrap();
+    assert_eq!(comments.len(), 2);
+    assert_eq!(comments[0].author, "ann");
+    assert_eq!(comments[0].body, "first");
+    assert_eq!(comments[1].seq, 2);
+
+    let links = store.identity_links(&dep, task_id).await.unwrap();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0].kind, "USER");
+    assert_eq!(links[0].value, "carol");
+    assert_eq!(links[1].kind, "GROUP");
+
+    // A comment on a missing task fails closed.
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(
+        PgHumanTaskStore::add_comment_in(&mut conn, &dep, Uuid::new_v4(), "x", "y")
+            .await
+            .is_err()
+    );
+}
