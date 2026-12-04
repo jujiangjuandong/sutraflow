@@ -226,6 +226,9 @@ struct TaskService {
     engine: Option<sutra_channels::EngineHandle>,
     gate: TaskGate,
     idp: Arc<dyn TaskIdentityProvider>,
+    /// The durable audit spool `TASK_*` events project through (SF03-E). `None` on a
+    /// persistence-less/test wiring — transitions still commit, nothing is projected.
+    audit: Option<sutra_channels::AuditSpoolSender>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -334,7 +337,10 @@ impl TaskService {
         task_id: Uuid,
         expected_version: Option<i32>,
         op: TaskOp,
+        actor: &str,
     ) -> Result<sutra_persistence::stores::TaskTransition, Response> {
+        let event_type = event_type_for(&op);
+        let detail = op_detail(&op);
         let mut tx = begin_deployment_tx(&self.pool, deployment)
             .await
             .map_err(|e| store_err(&e))?;
@@ -345,12 +351,68 @@ impl TaskService {
         tx.commit()
             .await
             .map_err(|_| err_response(StatusCode::INTERNAL_SERVER_ERROR, "task store failure"))?;
-        out.ok_or_else(|| {
+        let out = out.ok_or_else(|| {
             err_response(
                 StatusCode::CONFLICT,
                 "task state does not admit this operation (illegal source state or stale version)",
             )
-        })
+        })?;
+        // SF03-E: the committed transition projects into the audit journal. Post-commit and
+        // best-effort — the row is authoritative; a projection failure is logged inside.
+        let entry = crate::task_audit::TaskAuditEntry::transitioned(
+            event_type,
+            &out,
+            Some(actor.to_string()),
+            detail,
+        );
+        if let Err(e) = crate::task_audit::emit_task_audit(
+            &self.pool,
+            self.audit.as_ref(),
+            deployment,
+            out.task.instance_id,
+            vec![entry],
+        )
+        .await
+        {
+            tracing::warn!(
+                task_id = %task_id,
+                error = %e,
+                "TASK_* audit projection failed after a committed task transition"
+            );
+        }
+        Ok(out)
+    }
+}
+
+/// The `TASK_*` event type an API op projects to (SF03-E §6). `Unclaim` gets its own
+/// type — the spec's seven cover the lifecycle, and "returned to OPEN" is none of
+/// ASSIGNED/CLAIMED.
+fn event_type_for(op: &TaskOp) -> &'static str {
+    match op {
+        TaskOp::Claim { .. } => "TASK_CLAIMED",
+        TaskOp::Unclaim => "TASK_UNCLAIMED",
+        TaskOp::Assign { .. } => "TASK_ASSIGNED",
+        TaskOp::Delegate { .. } => "TASK_DELEGATED",
+        TaskOp::Resolve => "TASK_RESOLVED",
+        TaskOp::Complete { .. } => "TASK_COMPLETED",
+        TaskOp::Cancel { .. } => "TASK_CANCELLED",
+    }
+}
+
+/// Op-specific payload detail merged into the event's `payload_json`.
+fn op_detail(op: &TaskOp) -> Value {
+    match op {
+        TaskOp::Claim { assignee } => json!({ "op": "claim", "assignee": assignee }),
+        TaskOp::Unclaim => json!({ "op": "unclaim" }),
+        TaskOp::Assign { assignee, owner } => json!({
+            "op": if owner.is_some() { "transfer" } else { "assign" },
+            "assignee": assignee,
+            "owner": owner,
+        }),
+        TaskOp::Delegate { assignee } => json!({ "op": "delegate", "assignee": assignee }),
+        TaskOp::Resolve => json!({ "op": "resolve" }),
+        TaskOp::Complete { .. } => json!({ "op": "complete" }),
+        TaskOp::Cancel { reason, .. } => json!({ "op": "cancel", "reason": reason }),
     }
 }
 
@@ -502,6 +564,7 @@ async fn claim_task(
             TaskOp::Claim {
                 assignee: principal.user_id.clone(),
             },
+            &principal.user_id,
         )
         .await?;
     Ok(Json(task_json(&t.task)).into_response())
@@ -518,7 +581,13 @@ async fn unclaim_task(
     let task = service.get_authorized(&dep, id, &principal).await?;
     require_assignee(&task, &principal)?;
     let t = service
-        .transition(&dep, id, Some(task.version), TaskOp::Unclaim)
+        .transition(
+            &dep,
+            id,
+            Some(task.version),
+            TaskOp::Unclaim,
+            &principal.user_id,
+        )
         .await?;
     Ok(Json(task_json(&t.task)).into_response())
 }
@@ -558,6 +627,7 @@ async fn assign_task(
                 assignee: body.assignee,
                 owner,
             },
+            &principal.user_id,
         )
         .await?;
     Ok(Json(task_json(&t.task)).into_response())
@@ -582,6 +652,7 @@ async fn delegate_task(
             TaskOp::Delegate {
                 assignee: body.assignee,
             },
+            &principal.user_id,
         )
         .await?;
     Ok(Json(task_json(&t.task)).into_response())
@@ -599,7 +670,13 @@ async fn resolve_task(
     // The DELEGATE (current assignee while owner is set) resolves back to the owner.
     require_assignee(&task, &principal)?;
     let t = service
-        .transition(&dep, id, Some(task.version), TaskOp::Resolve)
+        .transition(
+            &dep,
+            id,
+            Some(task.version),
+            TaskOp::Resolve,
+            &principal.user_id,
+        )
         .await?;
     Ok(Json(task_json(&t.task)).into_response())
 }
@@ -859,12 +936,14 @@ pub(crate) fn task_router(
     pool: sqlx::PgPool,
     engine: Option<sutra_channels::EngineHandle>,
     gate: TaskGate,
+    audit: Option<sutra_channels::AuditSpoolSender>,
 ) -> Router {
     let service = Arc::new(TaskService {
         pool,
         engine,
         gate,
         idp: identity_provider(),
+        audit,
     });
     Router::new()
         .route("/deployments/{deployment}/tasks", get(list_tasks))
@@ -925,6 +1004,7 @@ mod tests {
             engine: None,
             gate,
             idp: Arc::new(ClaimsIdentityProvider),
+            audit: None,
         }
     }
 
@@ -1077,5 +1157,45 @@ mod tests {
         assert!(ok.is_ok());
         let err = require_assignee(&t, &principal("dave", &[], None)).unwrap_err();
         assert_eq!(err.status(), StatusCode::FORBIDDEN);
+    }
+
+    // ---- SF03-E audit projection vocabulary ----------------------------------------
+
+    #[test]
+    fn every_op_maps_to_a_task_event_type() {
+        assert_eq!(event_type_for(&TaskOp::Claim { assignee: "a".into() }), "TASK_CLAIMED");
+        assert_eq!(event_type_for(&TaskOp::Unclaim), "TASK_UNCLAIMED");
+        assert_eq!(
+            event_type_for(&TaskOp::Assign { assignee: "a".into(), owner: None }),
+            "TASK_ASSIGNED"
+        );
+        assert_eq!(
+            event_type_for(&TaskOp::Delegate { assignee: "a".into() }),
+            "TASK_DELEGATED"
+        );
+        assert_eq!(event_type_for(&TaskOp::Resolve), "TASK_RESOLVED");
+        assert_eq!(
+            event_type_for(&TaskOp::Complete { actor: None }),
+            "TASK_COMPLETED"
+        );
+        assert_eq!(
+            event_type_for(&TaskOp::Cancel { reason: "X".into(), actor: None }),
+            "TASK_CANCELLED"
+        );
+    }
+
+    #[test]
+    fn op_detail_distinguishes_transfer_from_assign() {
+        let assign = op_detail(&TaskOp::Assign {
+            assignee: "bob".into(),
+            owner: None,
+        });
+        assert_eq!(assign["op"], "assign");
+        let transfer = op_detail(&TaskOp::Assign {
+            assignee: "bob".into(),
+            owner: Some("ann".into()),
+        });
+        assert_eq!(transfer["op"], "transfer");
+        assert_eq!(transfer["owner"], "ann");
     }
 }

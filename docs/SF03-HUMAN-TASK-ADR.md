@@ -233,12 +233,30 @@ at all, never the new one.
 
 Audit-spool events (the reliable projection, V207 column reused where
 node-scoped): `TASK_CREATED`, `TASK_ASSIGNED`, `TASK_CLAIMED`,
-`TASK_DELEGATED`, `TASK_RESOLVED`, `TASK_COMPLETED`, `TASK_CANCELLED` —
-each carrying `task_id`, `instance_id`, `activity_instance_id`, `node_id`,
-actor, and `task.version` post-write. Event id = `<task_id>:<seq>` where
-seq is per-task monotonic; idempotency key = the same string — a replayed
-transition emits nothing new (the store's version guard already dropped
-the duplicate write).
+`TASK_UNCLAIMED`, `TASK_DELEGATED`, `TASK_RESOLVED`, `TASK_COMPLETED`,
+`TASK_CANCELLED` — each carrying `task_id`, `instance_id`,
+`activity_instance_id`, `node_id`, actor, and `task.version` post-write.
+(`TASK_UNCLAIMED` is additive to the spec's seven: ASSIGNED→OPEN is none of
+the listed types, and the projection stays honest rather than reusing
+`TASK_ASSIGNED`.) Event id = `<task_id>:<seq>` where seq is the post-write
+`task.version` — identical to the `human_task_history` seq the same commit
+wrote; idempotency key = the same string — a replayed transition emits
+nothing new (the store's version guard already dropped the duplicate
+write).
+
+**Implemented (SF03-E):** `sutra-engine/src/task_audit.rs` is the single
+emitter. It runs ONLY after the mutation's commit — step commits return a
+`StepTaskOutcome` (created ids + applied `TaskTransition`s) and the cancel
+sweeps return their transitioned rows, so events are projected from
+committed state, never intent. Journal seqs come from the
+`human_task_event_seq` counter (V1502), allocated from
+`TASK_EVENT_SEQ_BASE = 1_000_000_000` upward — a band the executor's
+per-instance counter cannot reach, so `(deployment_id, instance_id, seq)`
+can never collide across the two writers. Emission points: `commit_park` /
+`repark_commit` (creates + non-task cancel sweeps), `terminal_step` and
+`commit_failed` (sweeps + the completing flip), and every task-API
+transition. Sink is `"sql"` like all engine-written events; a projection
+failure is logged, never fails the already-committed mutation.
 
 `human_task_history` is the durable queryable log written in the SAME
 step transaction as the task UPDATE — audit spool remains the cross-

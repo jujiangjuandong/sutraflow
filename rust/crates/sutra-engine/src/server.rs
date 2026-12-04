@@ -955,6 +955,7 @@ pub async fn serve(config: EngineConfig) -> Result<RunningEngine, Box<dyn std::e
                 state.pool.clone().expect("checked is_some"),
                 state.engine.clone(),
                 crate::tasks::TaskGate::from_admin_gate(&admin_gate),
+                state.audit_spool.clone(),
             )
         } else {
             Router::new()

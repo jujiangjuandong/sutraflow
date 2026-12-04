@@ -134,13 +134,24 @@ pub struct StepWrite {
     pub tasks: Vec<StepTaskWrite>,
 }
 
+/// What a step's managed-task writes actually did — returned so the caller can project
+/// the audit journal (SF03-E `TASK_*` events) from COMMITTED transitions only.
+#[derive(Debug, Default)]
+pub struct StepTaskOutcome {
+    /// `human_task` row ids this step created (park-step `Create` writes), in write order.
+    pub created: Vec<Uuid>,
+    /// Guarded transitions this step applied: the task-complete `Complete` write and every
+    /// cancel-sweep row. Each carries its post-write row and pre-write status.
+    pub transitions: Vec<crate::stores::TaskTransition>,
+}
+
 /// Commits one logical step in a single deployment-scoped transaction — or nothing.
 ///
 /// Write order inside the transaction: resolved waits → snapshot UPSERT → new wait rows →
 /// alias rows → outbox enqueues. Any failure (including a unique-live alias collision,
 /// surfaced as [`PersistenceError::AliasCollision`]) rolls the whole transaction back: zero
 /// rows land in ANY table.
-pub async fn commit_step(pool: &sqlx::PgPool, step: &StepWrite) -> Result<()> {
+pub async fn commit_step(pool: &sqlx::PgPool, step: &StepWrite) -> Result<StepTaskOutcome> {
     for entry in &step.outbox {
         if entry.deployment != step.deployment || entry.instance_id != step.instance_id {
             return Err(PersistenceError::InvalidArgument(format!(
@@ -150,16 +161,20 @@ pub async fn commit_step(pool: &sqlx::PgPool, step: &StepWrite) -> Result<()> {
         }
     }
     let mut tx = begin_deployment_tx(pool, &step.deployment).await?;
-    write_step_in(&mut tx, step).await?;
+    let outcome = write_step_in(&mut tx, step).await?;
     tx.commit()
         .await
-        .map_err(PersistenceError::db("step commit"))
+        .map_err(PersistenceError::db("step commit"))?;
+    Ok(outcome)
 }
 
 /// The step's writes on an already-open (deployment-scoped) transaction. Exposed so tests
 /// can prove atomicity by dropping the transaction before commit; production callers use
 /// [`commit_step`].
-pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> Result<()> {
+pub async fn write_step_in(
+    conn: &mut sqlx::PgConnection,
+    step: &StepWrite,
+) -> Result<StepTaskOutcome> {
     record_inbox_seen_in(
         conn,
         &step.deployment,
@@ -265,11 +280,16 @@ pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> R
     // Managed human-task writes (SF03-A): creations, the completion that rides a resume, and
     // the cancel sweeps — all inside THIS transaction, so task state and flow state commit or
     // roll back together. A `Complete` whose guard matches nothing fails the step: the token
-    // must not advance on a task that did not actually complete (HT07/HT14).
+    // must not advance on a task that did not actually complete (HT07/HT14). The applied
+    // transitions are collected into the outcome so the caller can project TASK_* audit
+    // events from committed state only (SF03-E).
+    let mut task_outcome = StepTaskOutcome::default();
     for task_write in &step.tasks {
         match task_write {
             StepTaskWrite::Create(new_task) => {
-                PgHumanTaskStore::create_in(conn, &step.deployment, new_task).await?;
+                task_outcome
+                    .created
+                    .push(PgHumanTaskStore::create_in(conn, &step.deployment, new_task).await?);
             }
             StepTaskWrite::Complete {
                 task_id,
@@ -286,37 +306,44 @@ pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> R
                     },
                 )
                 .await?;
-                if moved.is_none() {
-                    return Err(PersistenceError::InvalidArgument(format!(
-                        "human_task {task_id} cannot complete inside step for instance {} \
-                         (missing, terminal, or version conflict)",
-                        step.instance_id
-                    )));
+                match moved {
+                    Some(t) => task_outcome.transitions.push(t),
+                    None => {
+                        return Err(PersistenceError::InvalidArgument(format!(
+                            "human_task {task_id} cannot complete inside step for instance {} \
+                             (missing, terminal, or version conflict)",
+                            step.instance_id
+                        )));
+                    }
                 }
             }
             StepTaskWrite::CancelInstance { reason } => {
-                PgHumanTaskStore::cancel_open_for_instance_in(
-                    conn,
-                    &step.deployment,
-                    step.instance_id,
-                    reason,
-                )
-                .await?;
+                task_outcome.transitions.extend(
+                    PgHumanTaskStore::cancel_open_for_instance_in(
+                        conn,
+                        &step.deployment,
+                        step.instance_id,
+                        reason,
+                    )
+                    .await?,
+                );
             }
             StepTaskWrite::CancelNode {
                 node_id,
                 activity_instance_id,
                 reason,
             } => {
-                PgHumanTaskStore::cancel_open_for_node_in(
-                    conn,
-                    &step.deployment,
-                    step.instance_id,
-                    node_id,
-                    activity_instance_id.as_deref(),
-                    reason,
-                )
-                .await?;
+                task_outcome.transitions.extend(
+                    PgHumanTaskStore::cancel_open_for_node_in(
+                        conn,
+                        &step.deployment,
+                        step.instance_id,
+                        node_id,
+                        activity_instance_id.as_deref(),
+                        reason,
+                    )
+                    .await?,
+                );
             }
         }
     }
@@ -324,7 +351,7 @@ pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> R
     for entry in &step.outbox {
         PgOutboxStore::enqueue_in(conn, entry).await?;
     }
-    Ok(())
+    Ok(task_outcome)
 }
 
 /// Write inbox dedup records on an open transaction; the first that another delivery already
@@ -380,7 +407,7 @@ pub async fn commit_step_with_timers(
     pool: &sqlx::PgPool,
     step: &StepWrite,
     timer_waits: &[StepTimerWait],
-) -> Result<()> {
+) -> Result<StepTaskOutcome> {
     commit_step_with_timers_releasing(pool, step, timer_waits, None).await
 }
 
@@ -403,7 +430,7 @@ pub async fn commit_step_with_timers_releasing(
     step: &StepWrite,
     timer_waits: &[StepTimerWait],
     claim_owner: Option<&str>,
-) -> Result<()> {
+) -> Result<StepTaskOutcome> {
     commit_step_with_timers_releasing_retiring(pool, step, timer_waits, claim_owner, &[]).await
 }
 
@@ -422,7 +449,7 @@ pub async fn commit_step_with_timers_releasing_retiring(
     timer_waits: &[StepTimerWait],
     claim_owner: Option<&str>,
     retired_aliases: &[(String, String)],
-) -> Result<()> {
+) -> Result<StepTaskOutcome> {
     commit_step_with_timers_releasing_retiring_gated(
         pool,
         step,
@@ -464,7 +491,7 @@ pub async fn commit_step_with_timers_releasing_retiring_gated(
     claim_owner: Option<&str>,
     retired_aliases: &[(String, String)],
     gate: &dyn CommitGate,
-) -> Result<()> {
+) -> Result<StepTaskOutcome> {
     for entry in &step.outbox {
         if entry.deployment != step.deployment || entry.instance_id != step.instance_id {
             return Err(PersistenceError::InvalidArgument(format!(
@@ -484,7 +511,7 @@ pub async fn commit_step_with_timers_releasing_retiring_gated(
         )
         .await?;
     }
-    write_step_with_timers_in(&mut tx, step, timer_waits).await?;
+    let outcome = write_step_with_timers_in(&mut tx, step, timer_waits).await?;
     // A synchronous-call chain's in-flight marker ends with the step that ends the chain.
     crate::stores::PgInflightChainStore::clear_in(&mut tx, &step.deployment, step.instance_id)
         .await?;
@@ -494,7 +521,8 @@ pub async fn commit_step_with_timers_releasing_retiring_gated(
     gate.before_commit(&mut tx).await?;
     tx.commit()
         .await
-        .map_err(PersistenceError::db("step commit"))
+        .map_err(PersistenceError::db("step commit"))?;
+    Ok(outcome)
 }
 
 /// The timer-carrying step's writes on an already-open (deployment-scoped) transaction —
@@ -503,8 +531,8 @@ pub async fn write_step_with_timers_in(
     conn: &mut sqlx::PgConnection,
     step: &StepWrite,
     timer_waits: &[StepTimerWait],
-) -> Result<()> {
-    write_step_in(conn, step).await?;
+) -> Result<StepTaskOutcome> {
+    let outcome = write_step_in(conn, step).await?;
     for timer in timer_waits {
         PgWaitStateStore::record_timer_waiting_in(
             conn,
@@ -516,7 +544,7 @@ pub async fn write_step_with_timers_in(
         )
         .await?;
     }
-    Ok(())
+    Ok(outcome)
 }
 
 // ---- instance migration (P1-8): the one commit shape that spans TWO deployment scopes -------

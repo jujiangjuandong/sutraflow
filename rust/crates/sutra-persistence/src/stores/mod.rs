@@ -54,7 +54,7 @@ pub use external_task::{ExternalTaskRow, ExternalTaskStore, PgExternalTaskStore}
 pub use human_task::{
     HumanTaskCommentRow, HumanTaskFilter, HumanTaskHistoryRow, HumanTaskIdentityLinkRow,
     HumanTaskRow, NewHumanTask, PgHumanTaskStore, TaskOp, TaskTransition, TASK_ASSIGNED,
-    TASK_CANCELLED, TASK_COMPLETED, TASK_OPEN,
+    TASK_CANCELLED, TASK_COMPLETED, TASK_EVENT_SEQ_BASE, TASK_OPEN,
 };
 pub use inbox::{InboxSeenState, InboxStore, PgInboxStore};
 pub use inflight::PgInflightChainStore;

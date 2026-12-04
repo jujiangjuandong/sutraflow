@@ -110,11 +110,16 @@ pub enum TaskOp {
     },
 }
 
-/// The task row a [`TaskOp`] moved, plus its pre-write status — what the API/history reports.
+/// The task row a [`TaskOp`] moved, plus its pre-write status and the actor the op
+/// recorded — what the API/history reports and what the `TASK_*` audit projection
+/// (SF03-E) carries.
 #[derive(Debug, Clone)]
 pub struct TaskTransition {
     pub task: HumanTaskRow,
     pub from_status: String,
+    /// The actor the op named (`Complete`/`Cancel` carry one; the rest record the
+    /// caller-side principal in the audit payload instead).
+    pub actor: Option<String>,
 }
 
 pub struct PgHumanTaskStore {
@@ -454,18 +459,20 @@ impl PgHumanTaskStore {
         Ok(Some(TaskTransition {
             task,
             from_status: before.status,
+            actor: actor.map(str::to_string),
         }))
     }
 
     /// Cancel every still-open task of `instance_id` on a caller's transaction — the step
-    /// commit's terminal/boundary sweep (HT15/HT16). Returns the number cancelled; each gets
-    /// its history row. `reason` is a stable code (`INSTANCE_TERMINATED`, `TIMER_BOUNDARY`).
+    /// commit's terminal/boundary sweep (HT15/HT16). Returns the applied transitions (the
+    /// audit projection emits one TASK_CANCELLED per row); each gets its history row.
+    /// `reason` is a stable code (`INSTANCE_TERMINATED`, `TIMER_BOUNDARY`).
     pub async fn cancel_open_for_instance_in(
         conn: &mut PgConnection,
         deployment: &DeploymentId,
         instance_id: Uuid,
         reason: &str,
-    ) -> Result<u64> {
+    ) -> Result<Vec<TaskTransition>> {
         // Lock the open rows, then transition each through the same guarded path so history
         // and version semantics stay identical to an API-driven cancel.
         let open: Vec<Uuid> = sqlx::query_scalar(
@@ -478,9 +485,9 @@ impl PgHumanTaskStore {
         .fetch_all(&mut *conn)
         .await
         .map_err(PersistenceError::db("human_task cancel sweep read"))?;
-        let mut cancelled = 0u64;
+        let mut cancelled = Vec::new();
         for task_id in open {
-            if Self::transition_in(
+            if let Some(t) = Self::transition_in(
                 conn,
                 deployment,
                 task_id,
@@ -491,9 +498,8 @@ impl PgHumanTaskStore {
                 },
             )
             .await?
-            .is_some()
             {
-                cancelled += 1;
+                cancelled.push(t);
             }
         }
         Ok(cancelled)
@@ -509,7 +515,7 @@ impl PgHumanTaskStore {
         node_id: &str,
         activity_instance_id: Option<&str>,
         reason: &str,
-    ) -> Result<u64> {
+    ) -> Result<Vec<TaskTransition>> {
         let open: Vec<Uuid> = sqlx::query_scalar(
             "SELECT task_id FROM human_task \
              WHERE deployment_id = $1 AND instance_id = $2 AND node_id = $3 \
@@ -523,9 +529,9 @@ impl PgHumanTaskStore {
         .fetch_all(&mut *conn)
         .await
         .map_err(PersistenceError::db("human_task cancel node read"))?;
-        let mut cancelled = 0u64;
+        let mut cancelled = Vec::new();
         for task_id in open {
-            if Self::transition_in(
+            if let Some(t) = Self::transition_in(
                 conn,
                 deployment,
                 task_id,
@@ -536,9 +542,8 @@ impl PgHumanTaskStore {
                 },
             )
             .await?
-            .is_some()
             {
-                cancelled += 1;
+                cancelled.push(t);
             }
         }
         Ok(cancelled)
@@ -960,5 +965,46 @@ impl PgHumanTaskStore {
         .await
         .map_err(PersistenceError::db("human_task local_variables write"))?;
         Ok(())
+    }
+}
+
+/// The first seq a task-event journal allocates from. Executor events number an
+/// instance's audit journal from 1 upward; `audit_event_seq_unique
+/// (deployment_id, instance_id, seq)` is the dedup guard, so task events live in this
+/// band — unreachable by any executor pass — allocated by `human_task_event_seq` (V1502).
+pub const TASK_EVENT_SEQ_BASE: i64 = 1_000_000_000;
+
+impl PgHumanTaskStore {
+    /// Allocate `count` per-instance task-event seqs, atomically, on the store's own
+    /// transaction. Called AFTER the mutation they describe has committed — the audit
+    /// event is a projection of committed state, never of intent.
+    pub async fn allocate_task_event_seqs(
+        &self,
+        deployment: &DeploymentId,
+        instance_id: Uuid,
+        count: usize,
+    ) -> Result<Vec<i64>> {
+        let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            let seq: i64 = sqlx::query_scalar(
+                "INSERT INTO human_task_event_seq (deployment_id, instance_id, next_seq) \
+                 VALUES ($1, $2, $3) \
+                 ON CONFLICT (deployment_id, instance_id) \
+                 DO UPDATE SET next_seq = human_task_event_seq.next_seq + 1 \
+                 RETURNING next_seq",
+            )
+            .bind(deployment.as_str())
+            .bind(instance_id)
+            .bind(TASK_EVENT_SEQ_BASE)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(PersistenceError::db("human_task_event_seq allocate"))?;
+            out.push(seq);
+        }
+        tx.commit()
+            .await
+            .map_err(PersistenceError::db("human_task_event_seq commit"))?;
+        Ok(out)
     }
 }

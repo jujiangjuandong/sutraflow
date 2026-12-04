@@ -224,7 +224,7 @@ async fn cancel_records_reason_and_sweeps_by_instance_and_node() {
     )
     .await
     .unwrap();
-    assert_eq!(n, 0, "stale activity_instance_id must not cancel");
+    assert!(n.is_empty(), "stale activity_instance_id must not cancel");
     let n = PgHumanTaskStore::cancel_open_for_node_in(
         &mut tx,
         &dep,
@@ -235,7 +235,7 @@ async fn cancel_records_reason_and_sweeps_by_instance_and_node() {
     )
     .await
     .unwrap();
-    assert_eq!(n, 1);
+    assert_eq!(n.len(), 1);
     tx.commit().await.unwrap();
 
     let store = PgHumanTaskStore::new(pool.clone());
@@ -254,7 +254,7 @@ async fn cancel_records_reason_and_sweeps_by_instance_and_node() {
     )
     .await
     .unwrap();
-    assert_eq!(n, 1);
+    assert_eq!(n.len(), 1);
     tx.commit().await.unwrap();
     assert_eq!(
         store.get(&dep, t2).await.unwrap().unwrap().status,
@@ -636,4 +636,42 @@ async fn local_variables_round_trip_and_terminal_write_fails() {
     )
     .await
     .is_err());
+}
+
+#[tokio::test]
+async fn task_event_seq_allocates_from_the_task_band_monotonically() {
+    let pool = fresh_pool().await;
+    let dep = dep_a();
+    let instance = Uuid::new_v4();
+    let store = PgHumanTaskStore::new(pool.clone());
+
+    let first = store
+        .allocate_task_event_seqs(&dep, instance, 3)
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 3);
+    assert!(first.windows(2).all(|w| w[1] == w[0] + 1));
+    assert_eq!(first[0], sutra_persistence::stores::TASK_EVENT_SEQ_BASE);
+
+    // A second allocation continues the counter — no reuse, no gap inside a batch.
+    let second = store
+        .allocate_task_event_seqs(&dep, instance, 1)
+        .await
+        .unwrap();
+    assert_eq!(second[0], first[2] + 1);
+
+    // A different instance gets its own counter at the band base.
+    let other = store
+        .allocate_task_event_seqs(&dep, Uuid::new_v4(), 1)
+        .await
+        .unwrap();
+    assert_eq!(other[0], sutra_persistence::stores::TASK_EVENT_SEQ_BASE);
+
+    // Deployment isolation: dep_b cannot see or collide with dep_a's counter.
+    let dep_b_store = PgHumanTaskStore::new(pool.clone());
+    let cross = dep_b_store
+        .allocate_task_event_seqs(&dep_b(), instance, 1)
+        .await
+        .unwrap();
+    assert_eq!(cross[0], sutra_persistence::stores::TASK_EVENT_SEQ_BASE);
 }

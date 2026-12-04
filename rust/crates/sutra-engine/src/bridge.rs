@@ -902,7 +902,17 @@ impl PersistenceBridge {
         if let (Err(_), Some(d)) = (&committed, gate_failure) {
             return Err(d);
         }
-        committed.map_err(|e| persistence_diag("re-park step commit failed", &e))?;
+        let outcome = committed.map_err(|e| persistence_diag("re-park step commit failed", &e))?;
+        // SF03-E: project the committed task writes into TASK_* audit events. Post-commit,
+        // best-effort — the task rows are authoritative; a projection failure is logged.
+        crate::task_audit::emit_step_task_audit(
+            &self.pool,
+            self.audit.as_ref(),
+            &dep,
+            instance,
+            &outcome,
+        )
+        .await;
         info!(
             instance_id,
             deployment = deployment.value(),
@@ -1019,6 +1029,7 @@ impl PersistenceBridge {
             // COMPLETED transition must land before the open-task sweep below, or the
             // sweep would cancel the very task whose completion is terminating the
             // instance (and the flip's legal-source guard would then miss).
+            let mut task_transitions: Vec<sutra_persistence::stores::TaskTransition> = Vec::new();
             if let Some((task_id, expected_version, actor)) = &task_flip {
                 let moved = PgHumanTaskStore::transition_in(
                     &mut tx,
@@ -1030,37 +1041,68 @@ impl PersistenceBridge {
                     },
                 )
                 .await?;
-                if moved.is_none() {
-                    return Err(PersistenceError::InvalidArgument(format!(
-                        "human_task {task_id} cannot complete inside the terminal step for \
-                         instance {instance_id} (missing, terminal, or version conflict)"
-                    )));
+                match moved {
+                    Some(t) => task_transitions.push(t),
+                    None => {
+                        return Err(PersistenceError::InvalidArgument(format!(
+                            "human_task {task_id} cannot complete inside the terminal step for \
+                             instance {instance_id} (missing, terminal, or version conflict)"
+                        )));
+                    }
                 }
             }
             // Managed human tasks of a terminating instance cancel in the SAME commit (HT15):
             // no open task may outlive the flow that created it. Runs AFTER the task flip so
             // the completing task is already COMPLETED and untouched by the sweep.
-            PgHumanTaskStore::cancel_open_for_instance_in(
-                &mut tx,
-                &dep,
-                instance,
-                "INSTANCE_TERMINATED",
-            )
-            .await?;
+            task_transitions.extend(
+                PgHumanTaskStore::cancel_open_for_instance_in(
+                    &mut tx,
+                    &dep,
+                    instance,
+                    "INSTANCE_TERMINATED",
+                )
+                .await?,
+            );
             gate.before_commit(&mut tx).await?;
             tx.commit()
                 .await
                 .map_err(PersistenceError::db("terminal step commit"))?;
-            Ok::<bool, PersistenceError>(retained)
+            Ok::<(bool, Vec<sutra_persistence::stores::TaskTransition>), PersistenceError>((
+                retained,
+                task_transitions,
+            ))
         };
-        let retained = commit_riding_out_outage("terminal step commit", attempt).await;
-        let gate_failure = self.settle_attempts(gate, &retained);
-        self.after_enqueue(deployment, &entries, reserved, retained.is_ok())
+        let committed = commit_riding_out_outage("terminal step commit", attempt).await;
+        let gate_failure = self.settle_attempts(gate, &committed);
+        self.after_enqueue(deployment, &entries, reserved, committed.is_ok())
             .await;
-        if let (Err(_), Some(d)) = (&retained, gate_failure) {
+        if let (Err(_), Some(d)) = (&committed, gate_failure) {
             return Err(d);
         }
-        let retained = retained.map_err(|e| persistence_diag("terminal step failed", &e))?;
+        let (retained, task_transitions) =
+            committed.map_err(|e| persistence_diag("terminal step failed", &e))?;
+        // SF03-E: TASK_COMPLETED for the flip + TASK_CANCELLED per swept task.
+        let task_entries: Vec<crate::task_audit::TaskAuditEntry> = task_transitions
+            .iter()
+            .map(crate::task_audit::transition_entry)
+            .collect();
+        if let Err(e) = crate::task_audit::emit_task_audit(
+            &self.pool,
+            self.audit.as_ref(),
+            &dep,
+            instance,
+            task_entries,
+        )
+        .await
+        {
+            warn!(
+                instance_id,
+                deployment = deployment.value(),
+                error = %e,
+                "TASK_* audit projection failed after the terminal commit; task state is \
+                 authoritative and unaffected"
+            );
+        }
         info!(
             instance_id,
             deployment = deployment.value(),
@@ -1149,7 +1191,15 @@ impl InstanceBridge for PersistenceBridge {
         if let (Err(_), Some(d)) = (&committed, gate_failure) {
             return Err(d);
         }
-        committed.map_err(|e| persistence_diag("park step commit failed", &e))?;
+        let outcome = committed.map_err(|e| persistence_diag("park step commit failed", &e))?;
+        crate::task_audit::emit_step_task_audit(
+            &self.pool,
+            self.audit.as_ref(),
+            &dep,
+            instance,
+            &outcome,
+        )
+        .await;
         info!(
             instance_id,
             deployment = deployment.value(),
@@ -1431,7 +1481,7 @@ impl InstanceBridge for PersistenceBridge {
             // same instance (which would overwrite FAILED with a fresh SUSPENDED snapshot).
             let Some(row) = PgInstanceStore::load_for_update(&mut tx, &dep, instance).await? else {
                 // Raced with a delete/cancel — there is no instance left to mark.
-                return Ok(false);
+                return Ok((false, Vec::new()));
             };
             let serialised = InstanceSnapshot::mark_failed(&row.serialised, failure_code, detail)
                 .map_err(PersistenceError::InvalidArgument)?;
@@ -1455,7 +1505,7 @@ impl InstanceBridge for PersistenceBridge {
             .await
             .map_err(PersistenceError::db("failed-step wait resolveAll"))?;
             PgInflightChainStore::clear_in(&mut tx, &dep, instance).await?;
-            PgHumanTaskStore::cancel_open_for_instance_in(
+            let task_transitions = PgHumanTaskStore::cancel_open_for_instance_in(
                 &mut tx,
                 &dep,
                 instance,
@@ -1466,14 +1516,40 @@ impl InstanceBridge for PersistenceBridge {
             tx.commit()
                 .await
                 .map_err(PersistenceError::db("failed step commit"))?;
-            Ok::<bool, PersistenceError>(true)
+            Ok::<(bool, Vec<sutra_persistence::stores::TaskTransition>), PersistenceError>((
+                true,
+                task_transitions,
+            ))
         }
         .await;
         let gate_failure = self.settle_attempts(gate, &marked);
         if let (Err(_), Some(d)) = (&marked, gate_failure) {
             return Err(d);
         }
-        let marked = marked.map_err(|e| persistence_diag("failed-state commit failed", &e))?;
+        let (marked, task_transitions) =
+            marked.map_err(|e| persistence_diag("failed-state commit failed", &e))?;
+        // SF03-E: TASK_CANCELLED per swept task (reason INSTANCE_FAILED rides the row).
+        let task_entries: Vec<crate::task_audit::TaskAuditEntry> = task_transitions
+            .iter()
+            .map(crate::task_audit::transition_entry)
+            .collect();
+        if let Err(e) = crate::task_audit::emit_task_audit(
+            &self.pool,
+            self.audit.as_ref(),
+            &dep,
+            instance,
+            task_entries,
+        )
+        .await
+        {
+            warn!(
+                instance_id,
+                deployment = deployment.value(),
+                error = %e,
+                "TASK_* audit projection failed after the FAILED commit; task state is \
+                 authoritative and unaffected"
+            );
+        }
         if marked {
             warn!(
                 instance_id,
