@@ -894,3 +894,71 @@ impl PgHumanTaskStore {
             .collect())
     }
 }
+
+// ===== SF03-B: task-local variables (HT10) ======================================
+
+impl PgHumanTaskStore {
+    /// The task's local variables — a JSONB object scoped to THIS task, isolated from
+    /// instance variables and from every other task on the instance.
+    pub async fn local_variables(
+        &self,
+        deployment: &DeploymentId,
+        task_id: Uuid,
+    ) -> Result<serde_json::Value> {
+        let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
+        let vars: serde_json::Value = sqlx::query_scalar(
+            "SELECT local_variables FROM human_task WHERE deployment_id = $1 AND task_id = $2",
+        )
+        .bind(deployment.as_str())
+        .bind(task_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(PersistenceError::db("human_task local_variables read"))?
+        .ok_or_else(|| {
+            PersistenceError::InvalidArgument(format!("human_task {task_id} not found"))
+        })?;
+        tx.commit()
+            .await
+            .map_err(PersistenceError::db("human_task local_variables commit"))?;
+        Ok(vars)
+    }
+
+    /// Replace the task's local variables wholesale on a caller's transaction. The task
+    /// row is locked `FOR UPDATE` so a concurrent transition serialises against the
+    /// write; `version` is NOT bumped — local variables are data, not state-machine
+    /// position, and a var write must not invalidate a caller's completion fence.
+    pub async fn set_local_variables_in(
+        conn: &mut PgConnection,
+        deployment: &DeploymentId,
+        task_id: Uuid,
+        vars: &serde_json::Value,
+    ) -> Result<()> {
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM human_task WHERE deployment_id = $1 AND task_id = $2 FOR UPDATE",
+        )
+        .bind(deployment.as_str())
+        .bind(task_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(PersistenceError::db("human_task local_variables lock"))?;
+        let status = status.ok_or_else(|| {
+            PersistenceError::InvalidArgument(format!("human_task {task_id} not found"))
+        })?;
+        if !matches!(status.as_str(), TASK_OPEN | TASK_ASSIGNED) {
+            return Err(PersistenceError::InvalidArgument(format!(
+                "human_task {task_id} is {status} — local variables are writable only while open"
+            )));
+        }
+        sqlx::query(
+            "UPDATE human_task SET local_variables = $3 \
+             WHERE deployment_id = $1 AND task_id = $2",
+        )
+        .bind(deployment.as_str())
+        .bind(task_id)
+        .bind(vars)
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::db("human_task local_variables write"))?;
+        Ok(())
+    }
+}

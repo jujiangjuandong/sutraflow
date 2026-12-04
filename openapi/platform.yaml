@@ -1121,6 +1121,36 @@ paths:
         "400": { description: Bad kind/value., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "401": { $ref: "#/components/responses/AdminUnauthorized" }
         "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /deployments/{deployment}/tasks/{task_id}/variables:
+    get:
+      tags: [tasks]
+      summary: Read the task's local variables (isolated from instance variables).
+      operationId: getTaskVariables
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: The variables object., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    put:
+      tags: [tasks]
+      summary: Replace the task's local variables (open tasks only; atomic).
+      operationId: setTaskVariables
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [variables], properties: { variables: { type: object } } } } }
+      responses:
+        "200": { description: The stored variables object., content: { application/json: { schema: { type: object } } } }
+        "400": { description: variables must be a JSON object., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "403": { description: Not the assignee / an eligible candidate., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
 components:
   securitySchemes:
     # OIDC bearer JWT. The engine validates the token against `sutra.admin.oidc.*`

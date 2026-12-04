@@ -259,6 +259,12 @@ struct LinkBody {
 }
 
 #[derive(Debug, Deserialize)]
+struct VariablesBody {
+    /// The whole local-variables object — replaced atomically. Must be a JSON object.
+    variables: Value,
+}
+
+#[derive(Debug, Deserialize)]
 struct CompleteBody {
     /// The task row's `version` the caller read — the optimistic-concurrency fence.
     version: Option<i32>,
@@ -793,6 +799,60 @@ fn parse_task_id(raw: &str) -> Result<Uuid, Response> {
         .map_err(|_| err_response(StatusCode::BAD_REQUEST, "task id must be a UUID"))
 }
 
+// ---- Task-local variables (HT10) ------------------------------------------------
+
+async fn get_variables(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    service.get_authorized(&dep, id, &principal).await?;
+    let store = PgHumanTaskStore::new(service.pool.clone());
+    let vars = store
+        .local_variables(&dep, id)
+        .await
+        .map_err(|e| store_err(&e))?;
+    Ok(Json(json!({ "variables": vars })).into_response())
+}
+
+async fn set_variables(
+    State(service): State<Arc<TaskService>>,
+    Path((deployment, task_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<VariablesBody>,
+) -> Result<Response, Response> {
+    let principal = authenticate(State(service.clone()), headers).await?;
+    let dep = parse_dep(&deployment)?;
+    let id = parse_task_id(&task_id)?;
+    let task = service.get_authorized(&dep, id, &principal).await?;
+    let is_processor = task.assignee.as_deref() == Some(principal.user_id.as_str());
+    if !is_processor && (task.status != TASK_OPEN || !service.eligible(&task, &principal).await) {
+        return Err(err_response(
+            StatusCode::FORBIDDEN,
+            "only the current assignee (or an eligible candidate on an open task) may write task variables",
+        ));
+    }
+    if !body.variables.is_object() {
+        return Err(err_response(
+            StatusCode::BAD_REQUEST,
+            "variables must be a JSON object",
+        ));
+    }
+    let mut tx = begin_deployment_tx(&service.pool, &dep)
+        .await
+        .map_err(|e| store_err(&e))?;
+    PgHumanTaskStore::set_local_variables_in(&mut tx, &dep, id, &body.variables)
+        .await
+        .map_err(|e| store_err(&e))?;
+    tx.commit()
+        .await
+        .map_err(|_| err_response(StatusCode::INTERNAL_SERVER_ERROR, "task store failure"))?;
+    Ok(Json(json!({ "variables": body.variables })).into_response())
+}
+
 /// The task sub-router, mounted by [`crate::server::serve`] when the engine pool exists.
 /// `gate` is derived from the admin gate — same credentials, per-task authorization.
 pub(crate) fn task_router(
@@ -844,6 +904,10 @@ pub(crate) fn task_router(
         .route(
             "/deployments/{deployment}/tasks/{task_id}/identity-links",
             get(list_links).post(add_link),
+        )
+        .route(
+            "/deployments/{deployment}/tasks/{task_id}/variables",
+            get(get_variables).put(set_variables),
         )
         .with_state(service)
 }

@@ -587,3 +587,53 @@ async fn comments_and_identity_links_round_trip_in_order() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn local_variables_round_trip_and_terminal_write_fails() {
+    let pool = fresh_pool().await;
+    let dep = dep_a();
+    let store = PgHumanTaskStore::new(pool.clone());
+    let task_id = create(&pool, &dep, &new_task(Uuid::new_v4())).await;
+
+    // Empty object initially.
+    assert_eq!(
+        store.local_variables(&dep, task_id).await.unwrap(),
+        serde_json::json!({})
+    );
+
+    // Write while OPEN.
+    {
+        let mut conn = pool.acquire().await.unwrap();
+        PgHumanTaskStore::set_local_variables_in(
+            &mut conn,
+            &dep,
+            task_id,
+            &serde_json::json!({"reviewerNote": "check twice", "round": 2}),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        store.local_variables(&dep, task_id).await.unwrap(),
+        serde_json::json!({"reviewerNote": "check twice", "round": 2})
+    );
+
+    // Complete the task, then a write must fail closed (terminal).
+    transition(
+        &pool,
+        &dep,
+        task_id,
+        None,
+        &TaskOp::Complete { actor: None },
+    )
+    .await;
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(PgHumanTaskStore::set_local_variables_in(
+        &mut conn,
+        &dep,
+        task_id,
+        &serde_json::json!({"x": 1})
+    )
+    .await
+    .is_err());
+}

@@ -1822,6 +1822,8 @@ pub const PLATFORM_ROUTES: &[(&str, &str)] = &[
         "POST",
         "/deployments/{deployment}/tasks/{task_id}/identity-links",
     ),
+    ("GET", "/deployments/{deployment}/tasks/{task_id}/variables"),
+    ("PUT", "/deployments/{deployment}/tasks/{task_id}/variables"),
 ];
 
 /// The redaction placeholder substituted for every `@sensitive` variable value in the
