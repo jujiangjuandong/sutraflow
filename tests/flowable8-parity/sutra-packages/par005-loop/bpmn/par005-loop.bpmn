@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:q="urn:sutra:q:1.0"
+                  id="Definitions_par005" targetNamespace="urn:sutra:parity:par005:1.0.0">
+  <bpmn:process id="par005-loop" name="PAR-005 same node entered twice" isExecutable="true">
+    <bpmn:extensionElements><q:audit/></bpmn:extensionElements>
+    <bpmn:startEvent id="Start">
+      <bpmn:extensionElements>
+        <q:source channel="par5-start"/>
+        <q:alias name="e2eId" expression="payload.e2eId" unique="true" onConflict="correlate"/>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="TaskReview"/>
+    <bpmn:userTask id="TaskReview" name="Review">
+      <bpmn:extensionElements><q:source channel="par5-review"/></bpmn:extensionElements>
+      <bpmn:incoming>f1</bpmn:incoming><bpmn:incoming>f_loop</bpmn:incoming>
+      <bpmn:outgoing>f2</bpmn:outgoing></bpmn:userTask>
+    <bpmn:sequenceFlow id="f2" sourceRef="TaskReview" targetRef="Decide"/>
+    <bpmn:exclusiveGateway id="Decide" name="verdict?" default="f_ok">
+      <bpmn:incoming>f2</bpmn:incoming><bpmn:outgoing>f_loop</bpmn:outgoing><bpmn:outgoing>f_ok</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sequenceFlow id="f_loop" sourceRef="Decide" targetRef="TaskReview">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">payload.verdict = "revise"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_ok" sourceRef="Decide" targetRef="End"/>
+    <bpmn:endEvent id="End"><bpmn:incoming>f_ok</bpmn:incoming></bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:q="urn:sutra:q:1.0"
+                  id="Definitions_par002"
+                  targetNamespace="urn:sutra:parity:par002:1.0.0">
+  <bpmn:process id="par002-xor" name="PAR-002 XOR branch" isExecutable="true">
+    <bpmn:extensionElements>
+      <q:audit/>
+    </bpmn:extensionElements>
+    <bpmn:startEvent id="Start">
+      <bpmn:extensionElements>
+        <q:source channel="par2-start"/>
+        <q:alias name="e2eId" expression="payload.e2eId" unique="true" onConflict="correlate"/>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>F_start_gw</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="F_start_gw" sourceRef="Start" targetRef="Route"/>
+
+    <bpmn:exclusiveGateway id="Route" name="route?" default="F_gw_b">
+      <bpmn:incoming>F_start_gw</bpmn:incoming>
+      <bpmn:outgoing>F_gw_a</bpmn:outgoing>
+      <bpmn:outgoing>F_gw_b</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sequenceFlow id="F_gw_a" sourceRef="Route" targetRef="TaskA">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">payload.route = "a"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="F_gw_b" sourceRef="Route" targetRef="TaskB"/>
+
+    <bpmn:userTask id="TaskA" name="Branch A wait">
+      <bpmn:extensionElements>
+        <q:source channel="par2-decide-a"/>
+      </bpmn:extensionElements>
+      <bpmn:incoming>F_gw_a</bpmn:incoming>
+      <bpmn:outgoing>F_a_end</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:sequenceFlow id="F_a_end" sourceRef="TaskA" targetRef="EndA"/>
+    <bpmn:endEvent id="EndA"><bpmn:incoming>F_a_end</bpmn:incoming></bpmn:endEvent>
+
+    <bpmn:userTask id="TaskB" name="Branch B wait">
+      <bpmn:extensionElements>
+        <q:source channel="par2-decide-b"/>
+      </bpmn:extensionElements>
+      <bpmn:incoming>F_gw_b</bpmn:incoming>
+      <bpmn:outgoing>F_b_end</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:sequenceFlow id="F_b_end" sourceRef="TaskB" targetRef="EndB"/>
+    <bpmn:endEvent id="EndB"><bpmn:incoming>F_b_end</bpmn:incoming></bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

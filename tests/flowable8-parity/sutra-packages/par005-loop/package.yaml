@@ -1,0 +1,6 @@
+labels:
+  "module": "par005_loop"
+  "tenant": "parity"
+  "version": "1.0.0"
+engine:
+  minContract: 1

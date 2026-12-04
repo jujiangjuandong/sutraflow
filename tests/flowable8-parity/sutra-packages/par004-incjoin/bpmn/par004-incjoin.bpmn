@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:q="urn:sutra:q:1.0"
+                  id="Definitions_par004" targetNamespace="urn:sutra:parity:par004:1.0.0">
+  <bpmn:process id="par004-incjoin" name="PAR-004 inclusive fork/join" isExecutable="true">
+    <bpmn:extensionElements><q:audit/></bpmn:extensionElements>
+    <bpmn:startEvent id="Start">
+      <bpmn:extensionElements>
+        <q:source channel="par4-start"/>
+        <q:alias name="e2eId" expression="payload.e2eId" unique="true" onConflict="correlate"/>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="Fork"/>
+    <bpmn:inclusiveGateway id="Fork"><bpmn:incoming>f1</bpmn:incoming>
+      <bpmn:outgoing>f2a</bpmn:outgoing><bpmn:outgoing>f2b</bpmn:outgoing></bpmn:inclusiveGateway>
+    <bpmn:sequenceFlow id="f2a" sourceRef="Fork" targetRef="TaskA">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">payload.takeA = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f2b" sourceRef="Fork" targetRef="TaskB">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">payload.takeB = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:userTask id="TaskA" name="Inclusive A">
+      <bpmn:extensionElements><q:source channel="par4-decide-a"/></bpmn:extensionElements>
+      <bpmn:incoming>f2a</bpmn:incoming><bpmn:outgoing>f3a</bpmn:outgoing></bpmn:userTask>
+    <bpmn:sequenceFlow id="f3a" sourceRef="TaskA" targetRef="Join"/>
+    <bpmn:userTask id="TaskB" name="Inclusive B">
+      <bpmn:extensionElements><q:source channel="par4-decide-b"/></bpmn:extensionElements>
+      <bpmn:incoming>f2b</bpmn:incoming><bpmn:outgoing>f3b</bpmn:outgoing></bpmn:userTask>
+    <bpmn:sequenceFlow id="f3b" sourceRef="TaskB" targetRef="Join"/>
+    <bpmn:inclusiveGateway id="Join"><bpmn:incoming>f3a</bpmn:incoming><bpmn:incoming>f3b</bpmn:incoming>
+      <bpmn:outgoing>f4</bpmn:outgoing></bpmn:inclusiveGateway>
+    <bpmn:sequenceFlow id="f4" sourceRef="Join" targetRef="End"/>
+    <bpmn:endEvent id="End"><bpmn:incoming>f4</bpmn:incoming></bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>
