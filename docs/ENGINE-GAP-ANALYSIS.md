@@ -51,12 +51,23 @@ designing — SF04 starts with a semantic probe suite.
 - `run_multi_instance` is a `for` loop calling `execute_inner` per iteration
   (`executor.rs:4111-4123`) — there is **no concurrent execution fan-out**;
   a parallel MI is silently serialized inside one token pass.
-- `execute_inner` (`executor.rs:4291-4328`) accepts only ServiceTask /
+- `execute_inner` (`executor.rs`) accepts only ServiceTask /
   ScriptTask / ManualTask / CallActivity / SubProcess. `UserTask` hits the
   `other =>` fatal arm — it **fails closed** (good) but means **no persisted
   multi-instance human-task execution exists at all**. Any SF03 human-task
   design must therefore introduce real per-instance activity identity first
   (SF02-02), not assume the MI loop can host tasks.
+
+**SF02-B update (2026-12-04):** `activity_instance_id` now exists — every
+node activation mints `<instance_id>:<activation_seq>`, each MI/loop
+iteration reports its own `NODE_ENTERED`/`NODE_LEFT` under a distinct id
+(PAR-010 parity: 3+2 vs Flowable), and the id persists through the snapshot
+(`sutra.activationSeq`, `sutra.waitAct.*`), audit spool/SQL/OTel. Still
+open: `sequential` remains parsed-but-unwired (all iterations still run
+inline serially — no concurrent fan-out), `waiting_event` carries no
+activity column yet, and MI `userTask`/`receiveTask`/catch-event loops are
+rejected at load (`SUTRA.CONFIG.BPMN.UNSUPPORTED_ELEMENT`) rather than
+parked.
 
 ## P0 — Dynamic migration depth (SF05)
 

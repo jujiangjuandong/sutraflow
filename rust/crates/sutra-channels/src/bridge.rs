@@ -67,6 +67,19 @@ pub struct SuspendedInstance {
     /// sink's `(deployment_id, instance_id, seq)` uniqueness intact across suspend/resume and
     /// engine restart. `0` when no audit listener is wired (nothing emits).
     pub audit_seq: u32,
+    /// The per-instance monotonic ACTIVATION high-water at suspend
+    /// (`sutra.activationSeq`) — the count of `activity_instance_id`s minted so far
+    /// (`<instance_id>:<seq>`, the SF02 execution-identity ADR). Persisted so a resume
+    /// seeds the executor's counter back and activity identity stays unique across
+    /// suspend/resume and engine restart. `0` for a snapshot written before activity
+    /// identity existed (the resume then starts the counter at 0 — ids from the old
+    /// format never carried the field, so nothing collides).
+    pub activation_seq: u64,
+    /// Per parked wait node, the `activity_instance_id` it parked under
+    /// (`sutra.waitAct.<nodeId>`). Lets a resume report the SAME activity on `NODE_LEFT`
+    /// and, later, fence a late relay to the activity that actually waited. Empty for a
+    /// snapshot written before activity identity existed.
+    pub wait_activity: BTreeMap<String, String>,
     /// The migration-stable crypto anchor (`sutra.keyId`): the tenant label whose
     /// DEK the snapshot's `sutra.enc.` values are encrypted under. Empty ⇒ no encryption for this
     /// instance (no cipher configured, or nothing in `encrypt_names`). Consumed at PARK time only;

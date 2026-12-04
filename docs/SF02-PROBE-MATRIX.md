@@ -26,12 +26,11 @@ passes. A FAIL check is a **recorded divergence**, not a harness error.
 | PAR-007 | Interrupting timer boundary cancels host wait | PASS | PASS | **PARITY** |
 | PAR-008 | Non-interrupting timer boundary — both paths execute | PASS | PASS | **PARITY** |
 | PAR-009 | Wait inside embedded subprocess scope | PASS | explicit `INSTANCE_FAILED` `SUTRA.DISPATCH.WAIT.UNSUPPORTED_CONTEXT` | **EXPLICIT-UNSUPPORTED** (was silent bypass — fixed SF02-B) |
-| PAR-010 | Parallel + sequential multi-instance | PASS (3+2 execs) | completes, but 0 per-iteration identity | **DIVERGENCE D2** (open — needs `activity_instance_id`) |
+| PAR-010 | Parallel + sequential multi-instance | PASS (3+2 execs) | PASS (3+2 `NODE_ENTERED`, distinct `activity_instance_id` per iteration) | **PARITY** |
 | PAR-011 | Multi-instance userTask | PASS (2 tasks) | deploy rejected `SUTRA.CONFIG.BPMN.UNSUPPORTED_ELEMENT` | **EXPLICIT-UNSUPPORTED** (was infinite park — fixed SF02-B) |
 
-9/10 scenarios pass or fail explicitly; the only remaining behavioral
-divergence is D2 (per-iteration MI identity), which is the core of the
-SF02-02 `activity_instance_id` work.
+10/10 scenarios pass or fail explicitly. The SF02-B `activity_instance_id`
+work (SF02-02 ADR) resolved the last behavioral divergence, D2.
 
 ## Divergences
 
@@ -56,22 +55,33 @@ HTTP 500 + dead-letter log, no silent bypass. Scoped waits remain
 explicitly per the SF02-01 rule. Same guard applied to transaction,
 event sub-process, and inlined callActivity scopes.
 
-### D2 — Multi-instance iterations have no per-iteration identity (PAR-010) — OPEN
+### D2 — RESOLVED: Multi-instance per-iteration activity identity (PAR-010)
 
-Flowable: parallel MI ×3 and sequential MI ×2 each produce individually
-addressable historic activity instances (3 + 2).
+*Pre-SF02-B behavior (recorded):* `run_multi_instance` looped
+`execute_inner` inline — `sequential` was parsed but unused, and audit
+showed zero `NODE_ENTERED` events for `MIPar`/`MISeq`: no per-iteration
+activity identity to suspend, resume, cancel, or migrate.
 
-SutraFlow: `run_multi_instance` (executor.rs:4096) loops `execute_inner`
-inline — `sequential` is parsed but unused. The whole MI completes inside one
-pass; audit shows only `NODE_LEFT:Start`, `NODE_LEFT:End`,
-`INSTANCE_COMPLETED` — **zero** `NODE_ENTERED` events for `MIPar`/`MISeq`.
-There is no per-iteration activity identity to suspend, resume, cancel, or
-migrate — the exact capability SF04 (dynamic MI add/remove) and SF05
-(execution migration) require. Also note the completed instance's
-`instance_state` row and `alias_index` row are both deleted by retention
-before a post-hoc poll can correlate it; the audit spool is the only durable
-correlation left (probe correlates via `audit_event.deployment_id` +
-`INSTANCE_STARTED`).
+*SF02-B fix (`activity_instance_id`, SF02-02 ADR):* every node activation
+mints `<instance_id>:<activation_seq>`; loop wrappers mint none — each
+iteration mints its own via `run_inner_activity`, which reports the
+iteration's `NODE_ENTERED`/`NODE_LEFT` (suppressed for reconstruction
+ghosts). The id rides `TokenEvent` → `AuditEvent` → the audit spool
+(`activityInstanceId`), the OTel log attribute, the SQL column
+(`audit_event.activity_instance_id`, migration V207), the instance
+snapshot (`sutra.activationSeq` high-water + `sutra.waitAct.<nodeId>`
+per-wait bindings), and `SuspendedInstance`. Verified live: PAR-010 now
+records `NODE_ENTERED:MIPar` ×3 and `NODE_ENTERED:MISeq` ×2, each with a
+distinct `activity_instance_id`, matching Flowable's 3+2 historic
+activities. The par010 package audits with `events="all"` — Flowable's
+historic-activity granularity; the default `events="points"` scope records
+entry only at wait nodes by design.
+
+*Still open (documented in the ADR §6):* `waiting_event` has no
+`activity_instance_id` column yet (no current consumer — two concurrent
+waits at one node remain impossible, and relay fencing reads the
+snapshot's `sutra.waitAct.*` bindings); `parent_activity_instance_id`
+scope chains are future work for SF05.
 
 ### D3 — RESOLVED (explicit rejection): Multi-instance userTask (PAR-011)
 
@@ -105,3 +115,9 @@ completing both ends the instance.
 - Completed SutraFlow instances can lose both `instance_state` and
   `alias_index` rows to retention; fast-completing scenarios correlate via
   the audit DB (`audit_event.deployment_id`, `INSTANCE_STARTED`).
+- Re-sealing a package under the same version mints a NEW deployment id
+  while the old deployment stays active until drained — a changed package
+  can keep being served by the stale deployment (observed: PAR-010's
+  `events="all"` fix initially ran on the old `points`-scope deployment).
+  Restart the engine (or let the old deployment drain) before re-probing a
+  changed package.

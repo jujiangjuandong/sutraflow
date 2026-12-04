@@ -523,7 +523,9 @@ impl PersistenceBridge {
         .with_sensitive(snapshot.sensitive.clone())
         .with_coverage(snapshot.coverage.clone())
         .with_retry_attempts(snapshot.retry_attempts.clone())
-        .with_retry_backoff(snapshot.retry_backoff.clone());
+        .with_retry_backoff(snapshot.retry_backoff.clone())
+        .with_activation_seq(snapshot.activation_seq)
+        .with_wait_activity(snapshot.wait_activity.clone());
 
         match &self.key_provider {
             Some(provider) if !snapshot.encrypt_names.is_empty() && !snapshot.key_id.is_empty() => {
@@ -888,6 +890,8 @@ impl InstanceBridge for PersistenceBridge {
             retry_attempts: decoded.retry_attempts().clone(),
             retry_backoff: decoded.retry_backoff().clone(),
             audit_seq: decoded.audit_seq(),
+            activation_seq: decoded.activation_seq(),
+            wait_activity: decoded.wait_activity().clone(),
             key_id,
             // Recomputed fresh at each re-park (persisted_variables) — not needed on load.
             encrypt_names: Vec::new(),
@@ -1669,6 +1673,7 @@ mod audit_durability_tests {
             at: "2026-11-24T00:00:00Z".into(),
             event_type: "INSTANCE_COMPLETED".into(),
             node_id: None,
+            activity_instance_id: None,
             diagnostic_code: None,
             diagnostic_json: None,
             payload_json: "{}".into(),
@@ -1881,6 +1886,7 @@ mod audit_durability_docker {
                 at: "2026-11-24T00:00:00Z".into(),
                 event_type: event_type.into(),
                 node_id: Some(tag.to_string()),
+                activity_instance_id: None,
                 diagnostic_code: None,
                 diagnostic_json: None,
                 payload_json: "{}".into(),

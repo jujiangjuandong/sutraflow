@@ -2260,6 +2260,8 @@ impl ChannelEngine {
                 retry_attempts,
                 retry_backoff,
                 fresh_waits,
+                activation_seq,
+                wait_activity,
             } => {
                 // Respond-and-continue: when the pass parked at a `<q:reply continue>`
                 // service task, flush the produced reply to the caller NOW. Built BEFORE the park
@@ -2320,6 +2322,8 @@ impl ChannelEngine {
                                 coverage: coverage_progress.clone(),
                                 retry_attempts: retry_attempts.clone(),
                                 retry_backoff: retry_backoff.clone(),
+                                activation_seq,
+                                wait_activity: wait_activity.clone(),
                                 pending_timers: timer_waits.clone(),
                                 emissions: Vec::new(),
                                 alias_rows: alias_rows.iter().map(|r| r.record.clone()).collect(),
@@ -2381,6 +2385,10 @@ impl ChannelEngine {
                     // authoritative-from-executor like `retry_attempts`, so it is carried
                     // rather than assumed empty.
                     retry_backoff,
+                    // The executor's activation high-water and wait→activity bindings are
+                    // authoritative from the pass (a first pass seeds both at zero).
+                    activation_seq,
+                    wait_activity,
                     // `on_instance_suspended` has fired synchronously on this thread; the
                     // listener's per-instance seq is now the high-water to persist.
                     audit_seq: self.take_audit_seq(&instance_id),
@@ -3467,6 +3475,8 @@ impl ChannelEngine {
                     &snapshot.coverage,
                     &snapshot.retry_attempts,
                     &snapshot.retry_backoff,
+                    snapshot.activation_seq,
+                    &snapshot.wait_activity,
                     correlation,
                 )
                 .await
@@ -3690,6 +3700,8 @@ impl ChannelEngine {
                 retry_attempts,
                 retry_backoff,
                 fresh_waits,
+                activation_seq,
+                wait_activity,
             } => {
                 // The re-park step carries the emissions collected up to this
                 // quiescent point.
@@ -3737,6 +3749,8 @@ impl ChannelEngine {
                                     retry_attempts,
                                     retry_backoff,
                                     fresh_waits,
+                                    activation_seq,
+                                    wait_activity,
                                     relay_alias,
                                 },
                             );
@@ -3803,6 +3817,11 @@ impl ChannelEngine {
                     retry_backoff,
                     // The resume pass re-parked; carry the fresh seq high-water forward.
                     audit_seq: self.take_audit_seq(&instance_id),
+                    // Same authority rule as `audit_seq`: the executor's activation
+                    // high-water and wait→activity bindings are authoritative from the
+                    // pass, seeded from `prior_snapshot` at its start.
+                    activation_seq,
+                    wait_activity,
                     // Preserve the ORIGINAL keyId (the migration-stable tenant anchor) the
                     // instance was first parked under; the resume path has no channel binding, so
                     // it flows from the loaded prior snapshot (stable across re-parks).
@@ -4203,6 +4222,8 @@ impl ChannelEngine {
                         &snapshot.coverage,
                         &snapshot.retry_attempts,
                         &snapshot.retry_backoff,
+                        snapshot.activation_seq,
+                        &snapshot.wait_activity,
                     )
                     .await
             } else if retry_redrive || process.has_continue_reply(&fire.node_id) {
@@ -4221,6 +4242,8 @@ impl ChannelEngine {
                         &snapshot.coverage,
                         &snapshot.retry_attempts,
                         &snapshot.retry_backoff,
+                        snapshot.activation_seq,
+                        &snapshot.wait_activity,
                     )
                     .await
             } else {
@@ -4236,6 +4259,8 @@ impl ChannelEngine {
                         &snapshot.coverage,
                         &snapshot.retry_attempts,
                         &snapshot.retry_backoff,
+                        snapshot.activation_seq,
+                        &snapshot.wait_activity,
                     )
                     .await
             };
@@ -4477,6 +4502,8 @@ impl ChannelEngine {
                     &snapshot.coverage,
                     &snapshot.retry_attempts,
                     &snapshot.retry_backoff,
+                    snapshot.activation_seq,
+                    &snapshot.wait_activity,
                 )
                 .await;
             let result = match result {
@@ -5281,6 +5308,8 @@ impl ChannelEngine {
                         &chain.coverage,
                         &chain.retry_attempts,
                         &chain.retry_backoff,
+                        chain.activation_seq,
+                        &chain.wait_activity,
                         correlation,
                     )
                     .await;
@@ -5313,6 +5342,8 @@ impl ChannelEngine {
                         &chain.coverage,
                         &chain.retry_attempts,
                         &chain.retry_backoff,
+                        chain.activation_seq,
+                        &chain.wait_activity,
                     )
                     .await;
                 (boundary, result)
@@ -5342,6 +5373,8 @@ impl ChannelEngine {
                         &chain.coverage,
                         &attempts,
                         &chain.retry_backoff,
+                        chain.activation_seq,
+                        &chain.wait_activity,
                     )
                     .await;
                 (node_id.to_string(), result)
@@ -5397,6 +5430,8 @@ impl ChannelEngine {
                 retry_attempts,
                 retry_backoff,
                 fresh_waits,
+                activation_seq,
+                wait_activity,
                 ..
             } => {
                 chain.waiting_nodes = waiting_nodes;
@@ -5415,6 +5450,8 @@ impl ChannelEngine {
                 chain.coverage = coverage_progress;
                 chain.retry_attempts = retry_attempts;
                 chain.retry_backoff = retry_backoff;
+                chain.activation_seq = activation_seq;
+                chain.wait_activity = wait_activity;
                 chain.pending_timers.extend(timer_waits);
                 chain.audit_seq = chain.audit_seq.max(self.take_audit_seq(&chain.instance_id));
                 // Respond-and-continue reached mid-chain: the caller is still waiting on the
@@ -5616,6 +5653,8 @@ impl ChannelEngine {
             coverage: chain.coverage.clone(),
             retry_attempts: chain.retry_attempts.clone(),
             retry_backoff: chain.retry_backoff.clone(),
+            activation_seq: chain.activation_seq,
+            wait_activity: chain.wait_activity.clone(),
             // The chain's own high-water (taken at its last quiescent point) or what the
             // listener still holds, whichever is later.
             audit_seq: chain.audit_seq.max(self.take_audit_seq(&chain.instance_id)),
@@ -6058,6 +6097,8 @@ impl ChannelEngine {
             coverage: pass.coverage_progress,
             retry_attempts: pass.retry_attempts,
             retry_backoff: pass.retry_backoff,
+            activation_seq: pass.activation_seq,
+            wait_activity: pass.wait_activity,
             pending_timers: pass.timer_waits,
             emissions: Vec::new(),
             alias_rows: Vec::new(),
@@ -6656,6 +6697,11 @@ pub struct InlineChain {
     coverage: BTreeMap<String, u64>,
     retry_attempts: BTreeMap<String, u32>,
     retry_backoff: BTreeMap<String, String>,
+    /// The activation high-water the chain's passes reached (the `sutra.activationSeq`
+    /// seed the next resume continues from).
+    activation_seq: u64,
+    /// The wait→`activity_instance_id` bindings the chain's passes reached.
+    wait_activity: BTreeMap<String, String>,
     /// Every timer row still pending (fresh rows of each pass, minus those a resume resolved).
     pending_timers: Vec<TimerWait>,
     /// Emissions that are not synchronous requests — committed with the chain's last step.
@@ -6729,6 +6775,8 @@ struct StoredPass {
     coverage_progress: BTreeMap<String, u64>,
     retry_attempts: BTreeMap<String, u32>,
     retry_backoff: BTreeMap<String, String>,
+    activation_seq: u64,
+    wait_activity: BTreeMap<String, String>,
     fresh_waits: Vec<String>,
     relay_alias: Option<(String, String)>,
 }

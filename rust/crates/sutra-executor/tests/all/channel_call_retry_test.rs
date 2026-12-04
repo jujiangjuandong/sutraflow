@@ -149,6 +149,8 @@ async fn a_routeless_timeout_on_a_retry_call_parks_a_backoff_instead_of_erroring
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &BTreeMap::new(),
+                0,
+                &BTreeMap::new(),
             )
             .await
             .expect("the timeout is a RETRYABLE failure here, not the uncaught BPMN error"),
@@ -194,6 +196,8 @@ async fn the_timeout_classification_honours_non_retryable_codes() {
             &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
+            0,
+            &BTreeMap::new(),
         )
         .await
         .expect_err("a non-retryable classification fails the pass immediately");
@@ -232,6 +236,8 @@ async fn the_redrive_re_emits_the_request_and_re_arms_the_timeout() {
                 &BTreeMap::new(),
                 &BTreeMap::from([("Call".to_string(), 1u32)]),
                 &BTreeMap::from([("Call".to_string(), TIMEOUT_CODE.to_string())]),
+                0,
+                &BTreeMap::new(),
             )
             .await
             .expect("the re-drive re-parks the fresh attempt"),
@@ -278,6 +284,8 @@ async fn a_second_timeout_grows_the_backoff_and_exhaustion_fails_with_retry_exha
                 &BTreeMap::new(),
                 &BTreeMap::from([("Call".to_string(), 1u32)]),
                 &BTreeMap::new(),
+                0,
+                &BTreeMap::new(),
             )
             .await
             .expect("attempt 2 still has budget"),
@@ -302,6 +310,8 @@ async fn a_second_timeout_grows_the_backoff_and_exhaustion_fails_with_retry_exha
             &["Call".to_string()],
             &BTreeMap::new(),
             &BTreeMap::from([("Call".to_string(), 2u32)]),
+            &BTreeMap::new(),
+            0,
             &BTreeMap::new(),
         )
         .await
@@ -337,6 +347,8 @@ async fn a_poison_failure_parks_the_backoff_with_the_delivery_exhausted_classifi
                 &["Call".to_string()],
                 &BTreeMap::new(),
                 &BTreeMap::new(),
+                &BTreeMap::new(),
+                0,
                 &BTreeMap::new(),
             )
             .await
@@ -380,6 +392,8 @@ async fn a_poison_classification_can_be_declared_non_retryable() {
             &["Call".to_string()],
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &BTreeMap::new(),
+            0,
             &BTreeMap::new(),
         )
         .await
@@ -435,6 +449,8 @@ async fn a_correlated_response_mid_retry_completes_normally_and_clears_the_budge
                 &["Call".to_string()],
                 &BTreeMap::new(),
                 &BTreeMap::from([("Call".to_string(), 1u32)]),
+                &BTreeMap::new(),
+                0,
                 &BTreeMap::new(),
             )
             .await
@@ -506,6 +522,8 @@ async fn an_unrelated_resume_carries_the_backoff_marker_and_budget_forward() {
                 &BTreeMap::new(),
                 &BTreeMap::from([("Call".to_string(), 1u32)]),
                 &BTreeMap::from([("Call".to_string(), TIMEOUT_CODE.to_string())]),
+                0,
+                &BTreeMap::new(),
             )
             .await
             .expect("the sibling resume re-parks"),
@@ -584,6 +602,8 @@ async fn deliver_refusal(
             &["Call".to_string()],
             &BTreeMap::new(),
             &attempts,
+            &BTreeMap::new(),
+            0,
             &BTreeMap::new(),
         )
         .await
@@ -737,6 +757,8 @@ async fn a_timeout_without_a_policy_leaves_its_reason_for_the_catching_path() {
             &["Call".to_string()],
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &BTreeMap::new(),
+            0,
             &BTreeMap::new(),
         )
         .await

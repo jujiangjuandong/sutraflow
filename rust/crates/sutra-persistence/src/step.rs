@@ -819,6 +819,7 @@ type JournalRowColumns = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
     String,
     Option<String>,
 );
@@ -854,8 +855,9 @@ pub async fn carry_instance_journal(
 
     set_deployment_guc(&mut tx, from).await?;
     let journal: Vec<JournalRowColumns> = sqlx::query_as(
-        "SELECT seq, at, event_type, node_id, diagnostic_code, diagnostic_json, payload_json, \
-         spool_ref FROM audit_event WHERE deployment_id = $1 AND instance_id = $2 ORDER BY seq",
+        "SELECT seq, at, event_type, node_id, activity_instance_id, diagnostic_code, \
+         diagnostic_json, payload_json, spool_ref FROM audit_event \
+         WHERE deployment_id = $1 AND instance_id = $2 ORDER BY seq",
     )
     .bind(from.as_str())
     .bind(instance)
@@ -874,8 +876,17 @@ pub async fn carry_instance_journal(
 
     set_deployment_guc(&mut tx, to).await?;
     let mut moved = 0u64;
-    for (seq, at, event_type, node_id, diagnostic_code, diagnostic_json, payload_json, spool_ref) in
-        journal
+    for (
+        seq,
+        at,
+        event_type,
+        node_id,
+        activity_instance_id,
+        diagnostic_code,
+        diagnostic_json,
+        payload_json,
+        spool_ref,
+    ) in journal
     {
         let row = AuditEventRow {
             deployment: to.clone(),
@@ -884,6 +895,7 @@ pub async fn carry_instance_journal(
             at,
             event_type,
             node_id,
+            activity_instance_id,
             diagnostic_code,
             diagnostic_json,
             payload_json,

@@ -2087,6 +2087,7 @@ mod tests {
             labels: labels.clone(),
             instance_id: id.to_string(),
             node_id: "serviceTask_1".to_string(),
+            activity_instance_id: None,
             node_type: "serviceTask".to_string(),
             audit_sink: None,
             payload_json: None,

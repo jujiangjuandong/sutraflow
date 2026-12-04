@@ -322,6 +322,8 @@ async fn run_two_wait_instance(store: &Rc<InMemoryCoverageStore>, thread_coverag
             if thread_coverage { &cov1 } else { &empty },
             &BTreeMap::new(),
             &BTreeMap::new(),
+            0,
+            &BTreeMap::new(),
         )
         .await
         .unwrap();
@@ -351,6 +353,8 @@ async fn run_two_wait_instance(store: &Rc<InMemoryCoverageStore>, thread_coverag
             &w2,
             if thread_coverage { &cov2 } else { &empty },
             &BTreeMap::new(),
+            &BTreeMap::new(),
+            0,
             &BTreeMap::new(),
         )
         .await

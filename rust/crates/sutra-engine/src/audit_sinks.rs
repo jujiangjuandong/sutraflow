@@ -175,6 +175,9 @@ fn emit_audit_log(
         "node_id",
         e.node_id.clone().unwrap_or_else(|| "-".to_string()),
     );
+    if let Some(activity) = &e.activity_instance_id {
+        record.add_attribute("activity_instance_id", activity.clone());
+    }
     for (name, value) in &e.correlation {
         record.add_attribute(format!("correlation.{name}"), value.clone());
     }
@@ -248,6 +251,7 @@ impl SqlAuditStore {
             at,
             event_type: e.event_type.clone(),
             node_id: e.node_id.clone(),
+            activity_instance_id: e.activity_instance_id.clone(),
             diagnostic_code: e.diagnostic_code.clone(),
             diagnostic_json: e.diagnostic_json.clone(),
             payload_json: e.payload_json.clone(),
@@ -326,6 +330,7 @@ mod tests {
             at: "2026-07-19T12:00:00Z".into(),
             event_type: "NODE_ENTERED".into(),
             node_id: Some("Start".into()),
+            activity_instance_id: None,
             diagnostic_code: None,
             diagnostic_json: None,
             payload_json: "{}".into(),
