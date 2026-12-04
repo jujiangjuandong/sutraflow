@@ -847,3 +847,171 @@ pub(crate) fn task_router(
         )
         .with_state(service)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::OffsetDateTime;
+
+    fn service(gate: TaskGate) -> TaskService {
+        TaskService {
+            // Lazy pool: none of these tests reach the database — the authz helpers
+            // under test read only the task row + the principal.
+            pool: sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").expect("lazy pool"),
+            engine: None,
+            gate,
+            idp: Arc::new(ClaimsIdentityProvider),
+        }
+    }
+
+    fn principal(user: &str, groups: &[&str], tenant: Option<&str>) -> TaskPrincipal {
+        TaskPrincipal {
+            user_id: user.to_string(),
+            display_name: None,
+            groups: groups.iter().map(|s| s.to_string()).collect(),
+            tenant_id: tenant.map(str::to_string),
+        }
+    }
+
+    fn row(tenant: &str, assignee: Option<&str>, users: &[&str], groups: &[&str]) -> HumanTaskRow {
+        HumanTaskRow {
+            task_id: Uuid::new_v4(),
+            deployment: PersistDeploymentId::new("dep-000000000000000000000001".to_string())
+                .expect("dep id"),
+            tenant_id: tenant.to_string(),
+            instance_id: Uuid::new_v4(),
+            process_id: "proc".to_string(),
+            process_version: "1".to_string(),
+            node_id: "Review".to_string(),
+            activity_instance_id: "act-1".to_string(),
+            name: "Review".to_string(),
+            status: TASK_OPEN.to_string(),
+            assignee: assignee.map(str::to_string),
+            owner: None,
+            candidate_users: users.iter().map(|s| s.to_string()).collect(),
+            candidate_groups: groups.iter().map(|s| s.to_string()).collect(),
+            priority: 50,
+            due_date: None,
+            follow_up_date: None,
+            version: 1,
+            created_at: OffsetDateTime::now_utc(),
+            claimed_at: None,
+            assigned_at: None,
+            completed_at: None,
+            cancelled_at: None,
+            cancel_reason: None,
+        }
+    }
+
+    // ---- ClaimsIdentityProvider -------------------------------------------------
+
+    #[tokio::test]
+    async fn claims_provider_maps_sub_groups_tenant_display() {
+        let claims = json!({
+            "sub": "alice",
+            "name": "Alice A",
+            "groups": ["finance", "ops"],
+            "tenant_id": "acme",
+        });
+        let p = ClaimsIdentityProvider
+            .principal(&claims)
+            .await
+            .expect("principal");
+        assert_eq!(p.user_id, "alice");
+        assert_eq!(p.display_name.as_deref(), Some("Alice A"));
+        assert_eq!(p.groups, vec!["finance".to_string(), "ops".to_string()]);
+        assert_eq!(p.tenant_id.as_deref(), Some("acme"));
+    }
+
+    #[tokio::test]
+    async fn claims_provider_accepts_space_delimited_groups_and_tenant_aliases() {
+        let claims = json!({"sub": "bob", "groups": "a b", "org_id": "globex"});
+        let p = ClaimsIdentityProvider
+            .principal(&claims)
+            .await
+            .expect("principal");
+        assert_eq!(p.groups, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(p.tenant_id.as_deref(), Some("globex"));
+    }
+
+    #[tokio::test]
+    async fn claims_provider_rejects_a_token_without_sub() {
+        let claims = json!({"groups": ["x"]});
+        assert!(ClaimsIdentityProvider.principal(&claims).await.is_err());
+    }
+
+    // ---- TaskGate ----------------------------------------------------------------
+
+    #[tokio::test]
+    async fn devopen_gate_yields_the_dev_principal() {
+        let svc = service(TaskGate::DevOpen);
+        let p = svc
+            .gate
+            .principal(&HeaderMap::new())
+            .await
+            .expect("dev principal");
+        assert_eq!(p.user_id, "dev");
+        assert_eq!(p.tenant_id, None);
+    }
+
+    #[tokio::test]
+    async fn unconfigured_gate_fails_closed_503() {
+        let svc = service(TaskGate::Unconfigured);
+        let err = svc.gate.principal(&HeaderMap::new()).await.unwrap_err();
+        assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn apikey_gate_is_rejected_no_caller_identity() {
+        let svc = service(TaskGate::ApiKey);
+        let err = svc.gate.principal(&HeaderMap::new()).await.unwrap_err();
+        assert_eq!(err.status(), StatusCode::FORBIDDEN);
+    }
+
+    // ---- Tenant isolation (HT11) -------------------------------------------------
+
+    #[tokio::test]
+    async fn tenant_matches_rules() {
+        // A non-DevOpen gate: reuse ApiKey — tenant_matches only checks the discriminant.
+        let svc = service(TaskGate::ApiKey);
+        let acme = row("acme", None, &[], &[]);
+        let globex = row("globex", None, &[], &[]);
+        let empty = row("", None, &[], &[]);
+
+        // Tenant-bearing principal sees only its own tenant.
+        assert!(svc.tenant_matches(&acme, &principal("u", &[], Some("acme"))));
+        assert!(!svc.tenant_matches(&globex, &principal("u", &[], Some("acme"))));
+        // No tenant context → only the empty-tenant task (deny-by-default).
+        assert!(!svc.tenant_matches(&acme, &principal("u", &[], None)));
+        assert!(svc.tenant_matches(&empty, &principal("u", &[], None)));
+        // DevOpen's synthetic principal is unrestricted.
+        let dev = service(TaskGate::DevOpen);
+        assert!(dev.tenant_matches(&globex, &principal("dev", &[], None)));
+    }
+
+    // ---- Candidate eligibility (HT02/HT03) ----------------------------------------
+
+    #[tokio::test]
+    async fn eligible_named_user_and_group_member_only() {
+        let svc = service(TaskGate::ApiKey);
+        let t = row("acme", None, &["carol"], &["finance"]);
+        assert!(svc.eligible(&t, &principal("carol", &[], None)).await);
+        assert!(
+            svc.eligible(&t, &principal("dave", &["finance"], None))
+                .await
+        );
+        assert!(!svc.eligible(&t, &principal("erin", &["legal"], None)).await);
+        assert!(!svc.eligible(&t, &principal("frank", &[], None)).await);
+    }
+
+    // ---- Assignee gate (HT05/HT09) -------------------------------------------------
+
+    #[test]
+    fn require_assignee_rejects_non_assignee() {
+        let t = row("acme", Some("carol"), &[], &[]);
+        let ok = require_assignee(&t, &principal("carol", &[], None));
+        assert!(ok.is_ok());
+        let err = require_assignee(&t, &principal("dave", &[], None)).unwrap_err();
+        assert_eq!(err.status(), StatusCode::FORBIDDEN);
+    }
+}
