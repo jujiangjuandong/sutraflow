@@ -1163,14 +1163,24 @@ mod tests {
 
     #[test]
     fn every_op_maps_to_a_task_event_type() {
-        assert_eq!(event_type_for(&TaskOp::Claim { assignee: "a".into() }), "TASK_CLAIMED");
+        assert_eq!(
+            event_type_for(&TaskOp::Claim {
+                assignee: "a".into()
+            }),
+            "TASK_CLAIMED"
+        );
         assert_eq!(event_type_for(&TaskOp::Unclaim), "TASK_UNCLAIMED");
         assert_eq!(
-            event_type_for(&TaskOp::Assign { assignee: "a".into(), owner: None }),
+            event_type_for(&TaskOp::Assign {
+                assignee: "a".into(),
+                owner: None
+            }),
             "TASK_ASSIGNED"
         );
         assert_eq!(
-            event_type_for(&TaskOp::Delegate { assignee: "a".into() }),
+            event_type_for(&TaskOp::Delegate {
+                assignee: "a".into()
+            }),
             "TASK_DELEGATED"
         );
         assert_eq!(event_type_for(&TaskOp::Resolve), "TASK_RESOLVED");
@@ -1179,7 +1189,10 @@ mod tests {
             "TASK_COMPLETED"
         );
         assert_eq!(
-            event_type_for(&TaskOp::Cancel { reason: "X".into(), actor: None }),
+            event_type_for(&TaskOp::Cancel {
+                reason: "X".into(),
+                actor: None
+            }),
             "TASK_CANCELLED"
         );
     }

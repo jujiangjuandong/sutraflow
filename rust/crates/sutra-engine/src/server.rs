@@ -25,7 +25,7 @@ use sutra_channels::{LeaderGate, LiveDeploymentSet};
 use sutra_persistence::snapshot::{InstanceSnapshot, STATUS_COMPLETED, STATUS_TERMINATED};
 use sutra_persistence::stores::{
     AliasStore, AuditEventRecord, InstanceFilter, InstanceStore, InstanceSummary, PgAliasStore,
-    PgAuditEventStore, PgDeadLetterStore, PgInstanceStore, PgWaitStateStore, WaitStateStore,
+    PgAuditEventStore, PgDeadLetterStore, PgInstanceStore, PgWaitStateStore,
     AUDIT_HISTORY_PAGE_DEFAULT, AUDIT_HISTORY_PAGE_MAX, DEAD_LETTER_PAGE_DEFAULT,
     DEAD_LETTER_PAGE_MAX,
 };
@@ -2096,22 +2096,17 @@ pub(crate) async fn instance_cancel_response(
         }
     }
 
-    let waits = PgWaitStateStore::new(pool.clone());
-    let aliases = PgAliasStore::new(pool);
-    if let Err(e) = waits.resolve_all(&dep, instance_id).await {
-        return cancel_error(id, "wait resolveAll", &e).into_response();
-    }
-    if let Err(e) = aliases.retire(&dep, instance_id).await {
-        return cancel_error(id, "alias retire", &e).into_response();
-    }
-    if state.instance_retention.is_zero() {
-        // `sutra.instance.retention=PT0S` — the operator asked for no history at all.
-        if let Err(e) = store.delete(&dep, instance_id).await {
-            return cancel_error(id, "instance delete", &e).into_response();
-        }
+    // The terminal re-stamp is computed up front (pure key-patch of the stored bytes); the
+    // whole cancel tail then commits as ONE deployment-scoped transaction: waits resolved,
+    // aliases retired, instance re-stamped/deleted, and every still-open managed human
+    // task cancelled (HT15 — no open task may outlive the instance that created it).
+    // Previously these were separate store calls, leaving windows where a cancelled
+    // instance still showed live waits and tasks.
+    let terminal = if state.instance_retention.is_zero() {
+        None
     } else {
-        let terminal = match InstanceSnapshot::mark_terminal(&serialised, STATUS_TERMINATED) {
-            Ok(bytes) => bytes,
+        match InstanceSnapshot::mark_terminal(&serialised, STATUS_TERMINATED) {
+            Ok(bytes) => Some(bytes),
             Err(e) => {
                 warn!(instance_id = %id, error = %e, "terminal re-stamp failed during cancel");
                 return (
@@ -2122,10 +2117,88 @@ pub(crate) async fn instance_cancel_response(
                 )
                     .into_response();
             }
-        };
-        if let Err(e) = store.mark_terminal(&dep, instance_id, &terminal).await {
-            return cancel_error(id, "instance markTerminal", &e).into_response();
         }
+    };
+    let cancelled_tasks = async {
+        let mut tx = sutra_persistence::scope::begin_deployment_tx(&pool, &dep).await?;
+        sqlx::query(
+            "UPDATE waiting_event SET status = 'RESOLVED', resolved_at = \
+                 CURRENT_TIMESTAMP WHERE deployment_id = $1 AND instance_id = $2 AND \
+                 status = 'WAITING'",
+        )
+        .bind(dep.as_str())
+        .bind(instance_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(sutra_persistence::PersistenceError::db(
+            "cancel wait resolveAll",
+        ))?;
+        sqlx::query(
+            "UPDATE alias_index SET live = FALSE WHERE deployment_id = $1 AND \
+                 instance_id = $2 AND live = TRUE",
+        )
+        .bind(dep.as_str())
+        .bind(instance_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(sutra_persistence::PersistenceError::db(
+            "cancel alias retire",
+        ))?;
+        match &terminal {
+            None => {
+                sqlx::query(
+                    "DELETE FROM instance_state WHERE deployment_id = $1 AND instance_id = $2",
+                )
+                .bind(dep.as_str())
+                .bind(instance_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(sutra_persistence::PersistenceError::db(
+                    "cancel instance delete",
+                ))?;
+            }
+            Some(bytes) => {
+                PgInstanceStore::mark_terminal_in(&mut tx, &dep, instance_id, bytes).await?;
+            }
+        }
+        let swept = sutra_persistence::stores::PgHumanTaskStore::cancel_open_for_instance_in(
+            &mut tx,
+            &dep,
+            instance_id,
+            "INSTANCE_CANCELLED",
+        )
+        .await?;
+        tx.commit()
+            .await
+            .map_err(sutra_persistence::PersistenceError::db("cancel commit"))?;
+        Ok::<_, sutra_persistence::PersistenceError>(swept)
+    }
+    .await;
+    let task_transitions = match cancelled_tasks {
+        Ok(t) => t,
+        Err(e) => return cancel_error(id, "cancel commit", &e).into_response(),
+    };
+    // SF03-E: TASK_CANCELLED per swept task (reason INSTANCE_CANCELLED rides the row).
+    let task_entries: Vec<crate::task_audit::TaskAuditEntry> = task_transitions
+        .iter()
+        .map(crate::task_audit::transition_entry)
+        .collect();
+    if let Err(e) = crate::task_audit::emit_task_audit(
+        &pool,
+        state.audit_spool.as_ref(),
+        &dep,
+        instance_id,
+        task_entries,
+    )
+    .await
+    {
+        warn!(
+            instance_id = %id,
+            deployment = dep.as_str(),
+            error = %e,
+            "TASK_* audit projection failed after the cancel commit; task state is \
+             authoritative and unaffected"
+        );
     }
     info!(
         instance_id = %id,
