@@ -1,0 +1,29 @@
+# PAR-002 probe channels — codec-less JSON; dev-only apikey (test fixture).
+channels:
+  - name: par2-start
+    transport: http
+    bind: "POST /channels/par2-start"
+    codec: json
+    auth:
+      scheme: apikey
+      apikey:
+        value: parity-probe-key
+        header: X-Api-Key
+  - name: par2-decide-a
+    transport: http
+    bind: "POST /channels/par2-decide-a"
+    codec: json
+    auth:
+      scheme: apikey
+      apikey:
+        value: parity-probe-key
+        header: X-Api-Key
+  - name: par2-decide-b
+    transport: http
+    bind: "POST /channels/par2-decide-b"
+    codec: json
+    auth:
+      scheme: apikey
+      apikey:
+        value: parity-probe-key
+        header: X-Api-Key

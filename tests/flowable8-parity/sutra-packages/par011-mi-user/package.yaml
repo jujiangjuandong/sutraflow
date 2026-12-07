@@ -1,0 +1,6 @@
+labels:
+  "module": "par011_mi_user"
+  "tenant": "parity"
+  "version": "1.0.0"
+engine:
+  minContract: 1

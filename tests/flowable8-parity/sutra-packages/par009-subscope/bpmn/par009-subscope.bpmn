@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:q="urn:sutra:q:1.0"
+                  id="Definitions_par009" targetNamespace="urn:sutra:parity:par009:1.0.0">
+  <bpmn:process id="par009-subscope" name="PAR-009 subprocess variable scope" isExecutable="true">
+    <bpmn:extensionElements><q:audit/></bpmn:extensionElements>
+    <bpmn:startEvent id="Start">
+      <bpmn:extensionElements>
+        <q:source channel="par9-start"/>
+        <q:alias name="e2eId" expression="payload.e2eId" unique="true" onConflict="correlate"/>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="InnerScope"/>
+    <bpmn:subProcess id="InnerScope" name="Inner scope">
+      <bpmn:incoming>f1</bpmn:incoming><bpmn:outgoing>f2</bpmn:outgoing>
+      <bpmn:startEvent id="SubStart"><bpmn:outgoing>fs1</bpmn:outgoing></bpmn:startEvent>
+      <bpmn:sequenceFlow id="fs1" sourceRef="SubStart" targetRef="InnerWait"/>
+      <bpmn:userTask id="InnerWait" name="Inner wait">
+        <bpmn:extensionElements><q:source channel="par9-inner" name="inner"/></bpmn:extensionElements>
+        <bpmn:incoming>fs1</bpmn:incoming><bpmn:outgoing>fs2</bpmn:outgoing></bpmn:userTask>
+      <bpmn:sequenceFlow id="fs2" sourceRef="InnerWait" targetRef="SubEnd"/>
+      <bpmn:endEvent id="SubEnd"><bpmn:incoming>fs2</bpmn:incoming></bpmn:endEvent>
+    </bpmn:subProcess>
+    <bpmn:sequenceFlow id="f2" sourceRef="InnerScope" targetRef="ScopeCheck"/>
+    <bpmn:exclusiveGateway id="ScopeCheck" name="inner leaked?" default="f_noleak">
+      <bpmn:incoming>f2</bpmn:incoming><bpmn:outgoing>f_leak</bpmn:outgoing><bpmn:outgoing>f_noleak</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sequenceFlow id="f_leak" sourceRef="ScopeCheck" targetRef="ParentWaitLeak">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">inner.innerSecret = "I"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="f_noleak" sourceRef="ScopeCheck" targetRef="ParentWait"/>
+    <bpmn:userTask id="ParentWaitLeak" name="Parent wait (leak path)">
+      <bpmn:extensionElements><q:source channel="par9-parent"/></bpmn:extensionElements>
+      <bpmn:incoming>f_leak</bpmn:incoming><bpmn:outgoing>f3l</bpmn:outgoing></bpmn:userTask>
+    <bpmn:sequenceFlow id="f3l" sourceRef="ParentWaitLeak" targetRef="EndLeak"/>
+    <bpmn:endEvent id="EndLeak"><bpmn:incoming>f3l</bpmn:incoming></bpmn:endEvent>
+    <bpmn:userTask id="ParentWait" name="Parent wait">
+      <bpmn:extensionElements><q:source channel="par9-parent"/></bpmn:extensionElements>
+      <bpmn:incoming>f_noleak</bpmn:incoming><bpmn:outgoing>f3</bpmn:outgoing></bpmn:userTask>
+    <bpmn:sequenceFlow id="f3" sourceRef="ParentWait" targetRef="End"/>
+    <bpmn:endEvent id="End"><bpmn:incoming>f3</bpmn:incoming></bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>
