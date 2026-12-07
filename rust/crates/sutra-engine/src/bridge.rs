@@ -787,7 +787,21 @@ impl PersistenceBridge {
         instance: Uuid,
         satisfied_wait_nodes: &[String],
     ) -> Result<Vec<StepTaskWrite>, Diagnostic> {
+        // Cancel sweeps run BEFORE creates: a `CancelNode` fence names the wait's
+        // `activity_instance_id`, and a node re-parked by this same step carries the NEW
+        // activation's id in `wait_activity` — sweeping after the create would kill the
+        // task this step just minted (observed live: loop re-entry cancelled its own
+        // fresh task). No sweep can ever target a same-step create legitimately: the
+        // `(instance, activity_instance_id)` unique index means a fresh park's aii
+        // cannot already have a task row.
         let mut writes = Vec::new();
+        for node in satisfied_wait_nodes {
+            writes.push(StepTaskWrite::CancelNode {
+                node_id: node.clone(),
+                activity_instance_id: snapshot.wait_activity.get(node).cloned(),
+                reason: "WAIT_RESOLVED".to_string(),
+            });
+        }
         for task in &snapshot.pending_tasks {
             writes.push(StepTaskWrite::Create(NewHumanTask {
                 instance_id: instance,
@@ -812,13 +826,6 @@ impl PersistenceBridge {
                     .transpose()?,
                 tenant_id: task.tenant.clone(),
             }));
-        }
-        for node in satisfied_wait_nodes {
-            writes.push(StepTaskWrite::CancelNode {
-                node_id: node.clone(),
-                activity_instance_id: snapshot.wait_activity.get(node).cloned(),
-                reason: "WAIT_RESOLVED".to_string(),
-            });
         }
         Ok(writes)
     }

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:q="urn:sutra:q:1.0"
+                  id="Definitions_htpar" targetNamespace="urn:sutra:ht:par:1.0.0">
+  <bpmn:process id="ht-par" name="HT probe — parallel managed tasks" isExecutable="true">
+    <bpmn:extensionElements><q:audit/></bpmn:extensionElements>
+    <bpmn:startEvent id="Start">
+      <bpmn:extensionElements>
+        <q:source channel="htp-start"/>
+        <q:alias name="e2eId" expression="payload.e2eId" unique="true" onConflict="correlate"/>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="Fork"/>
+    <bpmn:parallelGateway id="Fork"><bpmn:incoming>f1</bpmn:incoming><bpmn:outgoing>fa</bpmn:outgoing><bpmn:outgoing>fb</bpmn:outgoing></bpmn:parallelGateway>
+    <bpmn:sequenceFlow id="fa" sourceRef="Fork" targetRef="TaskA"/>
+    <bpmn:userTask id="TaskA" name="Task A">
+      <bpmn:extensionElements><q:task candidateUsers="ann"/></bpmn:extensionElements>
+      <bpmn:incoming>fa</bpmn:incoming><bpmn:outgoing>fja</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:sequenceFlow id="fja" sourceRef="TaskA" targetRef="Join"/>
+    <bpmn:sequenceFlow id="fb" sourceRef="Fork" targetRef="TaskB"/>
+    <bpmn:userTask id="TaskB" name="Task B">
+      <bpmn:extensionElements><q:task candidateUsers="bob"/></bpmn:extensionElements>
+      <bpmn:incoming>fb</bpmn:incoming><bpmn:outgoing>fjb</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:sequenceFlow id="fjb" sourceRef="TaskB" targetRef="Join"/>
+    <bpmn:parallelGateway id="Join"><bpmn:incoming>fja</bpmn:incoming><bpmn:incoming>fjb</bpmn:incoming><bpmn:outgoing>f2</bpmn:outgoing></bpmn:parallelGateway>
+    <bpmn:sequenceFlow id="f2" sourceRef="Join" targetRef="End"/>
+    <bpmn:endEvent id="End"><bpmn:incoming>f2</bpmn:incoming></bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

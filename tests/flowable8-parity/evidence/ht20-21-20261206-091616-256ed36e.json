@@ -1,0 +1,68 @@
+{
+  "scenario": "HT20-21",
+  "title": "channel userTask coexistence + no bypass",
+  "run_id": "ht20-21-20261206-091616-256ed36e",
+  "checks": [
+    {
+      "name": "post_htl-start",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht2021",
+      "status": "PASS",
+      "detail": "ht2021-20261206091616-169c3623"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=8ca3450d-4524-4a5f-898d-f81ab5aadb03"
+    },
+    {
+      "name": "ht21.managed_wait_bookkeeping",
+      "status": "PASS",
+      "detail": "['Review|WAITING|MESSAGE']"
+    },
+    {
+      "name": "ht20.gate_is_message_wait",
+      "status": "PASS",
+      "detail": "['WaitGate|WAITING|MESSAGE']"
+    },
+    {
+      "name": "ht20.gate_mints_no_task",
+      "status": "PASS",
+      "detail": "[]"
+    },
+    {
+      "name": "ht21.gate_channel_while_on_review",
+      "status": "PASS",
+      "detail": "post htl-wait -> HTTP 200"
+    },
+    {
+      "name": "ht21.task_survives_channel_post",
+      "status": "FAIL",
+      "detail": "['915f8402-c305-4ba0-90bc-146a18a810cf', 'COMPLETED', 'ann', '', '3', '8ca3450d-4524-4a5f-898d-f81ab5aadb03', '8ca3450d-4524-4a5f-898d-f81ab5aadb03:2', 'ht']"
+    },
+    {
+      "name": "ht21.start_channel_no_bypass",
+      "status": "FAIL",
+      "detail": "HTTP 409 row=['915f8402-c305-4ba0-90bc-146a18a810cf', 'COMPLETED', 'ann', '', '3', '8ca3450d-4524-4a5f-898d-f81ab5aadb03', '8ca3450d-4524-4a5f-898d-f81ab5aadb03:2', 'ht']"
+    },
+    {
+      "name": "ht20.gate_completes_via_channel",
+      "status": "FAIL",
+      "detail": "HTTP 500"
+    },
+    {
+      "name": "ht20.loop_returns_to_task",
+      "status": "PASS",
+      "detail": "['612edfce-23cb-4c22-afcb-b646cefe4535']"
+    }
+  ],
+  "result": "FAIL",
+  "failed_checks": [
+    "ht21.task_survives_channel_post",
+    "ht21.start_channel_no_bypass",
+    "ht20.gate_completes_via_channel"
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "scenario": "HT00",
+  "title": "deploy packages",
+  "run_id": "ht00-20261206-091612-81876983",
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "ht-probe.sutra -> dep-dd34f68cfabb5d3aeb0cc494"
+    },
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "ht-probe-b.sutra -> dep-eb2713e94ccbdb0e4ea67a4d"
+    },
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "ht-loop.sutra -> dep-adf42b4682c5aaf9d39ba918"
+    },
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "ht-par.sutra -> dep-0c2f1e6b68a0449e38a6684b"
+    },
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "ht-timer.sutra -> dep-9cc5594d4cb68357d4c54677"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}
