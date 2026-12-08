@@ -164,9 +164,10 @@ pub fn feel_to_json(v: &FeelValue) -> Json {
     match v {
         FeelValue::Null => Json::Null,
         FeelValue::Boolean(b) => Json::Bool(*b),
-        FeelValue::Number(n) => {
-            serde_json::Number::from_string_unchecked(canonical_decimal_string(n)).into()
-        }
+        FeelValue::Number(n) => canonical_decimal_string(n)
+            .parse::<serde_json::Number>()
+            .expect("canonical decimal string is a valid JSON number")
+            .into(),
         FeelValue::String(s) => Json::String(s.clone()),
         FeelValue::Instant(..)
         | FeelValue::Date(_)

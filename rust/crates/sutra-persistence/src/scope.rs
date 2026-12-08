@@ -40,9 +40,9 @@ pub async fn begin_deployment_tx(
 ) -> Result<Transaction<'static, Postgres>> {
     if let Some(literal) = guc_literal(deployment) {
         return pool
-            .begin_with(format!(
+            .begin_with(sqlx::AssertSqlSafe(format!(
                 "BEGIN; SELECT set_config('sutra.deployment_id', {literal}, true)"
-            ))
+            )))
             .await
             .map_err(PersistenceError::db(
                 "begin transaction + set_config(sutra.deployment_id)",
@@ -83,10 +83,10 @@ pub async fn begin_deployment_tx_flush_deferred(
 ) -> Result<Transaction<'static, Postgres>> {
     if let Some(literal) = guc_literal(deployment) {
         return pool
-            .begin_with(format!(
+            .begin_with(sqlx::AssertSqlSafe(format!(
                 "BEGIN; SELECT set_config('synchronous_commit', 'off', true), \
                  set_config('sutra.deployment_id', {literal}, true)"
-            ))
+            )))
             .await
             .map_err(PersistenceError::db(
                 "begin transaction + set_config(synchronous_commit, sutra.deployment_id)",

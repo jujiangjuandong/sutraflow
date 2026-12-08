@@ -350,7 +350,7 @@ impl PostgresCoverageStore {
         sql: &'q str,
         deployment_id: &'q str,
     ) -> sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments> {
-        let query = sqlx::query(sql).bind(deployment_id);
+        let query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(deployment_id);
         match &self.cycle {
             Some(cycle) => query.bind(cycle.as_str()),
             None => query,
@@ -664,7 +664,7 @@ impl PostgresCoverageStore {
         op: &'static str,
     ) -> Result<u64, DataStoreError> {
         let mut tx = self.begin().await?;
-        let mut query = sqlx::query(sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for bind in binds {
             query = query.bind(*bind);
         }
@@ -687,7 +687,7 @@ impl PostgresCoverageStore {
         op: &'static str,
     ) -> Result<Vec<String>, DataStoreError> {
         let mut tx = self.begin().await?;
-        let mut query = sqlx::query(sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for bind in binds {
             query = query.bind(*bind);
         }
@@ -759,7 +759,7 @@ async fn store_get_with_revision(
     } else {
         let store = tx.store.clone();
         let sql = format!("SELECT store_value, rev FROM data_store{WHERE_KEY}");
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&store)
             .bind(&key)
             .fetch_optional(&mut **tx.conn()?)
@@ -844,7 +844,7 @@ async fn store_query(
                 keyquery::key_index_probe_sql(DIALECT).to_string(),
             ),
         };
-        let collation: Option<String> = sqlx::query_scalar(&order_probe)
+        let collation: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(order_probe))
             .fetch_optional(&mut *conn)
             .await
             .map_err(q_err)?
@@ -855,7 +855,7 @@ async fn store_query(
                 None => keyquery::key_order_error(&store, DIALECT, collation.as_deref()),
             });
         }
-        let indexes: i64 = sqlx::query_scalar(&index_probe)
+        let indexes: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(index_probe))
             .fetch_one(&mut *conn)
             .await
             .map_err(q_err)?;
@@ -882,7 +882,7 @@ async fn store_query(
                     keyquery::binds(&store, &query, true),
                 ),
             };
-            let mut statement = sqlx::query(&sql);
+            let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
             for value in binds {
                 statement = statement.bind(value);
             }
@@ -925,7 +925,7 @@ async fn store_query(
                 keyquery::binds(&store, &query, false),
             ),
         };
-        let mut statement = sqlx::query(&sql);
+        let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql));
         for value in binds {
             statement = statement.bind(value);
         }
@@ -1015,7 +1015,7 @@ async fn verify_projection(
     projected: &ProjectedStore,
 ) -> Result<(), DataStoreError> {
     let sql = projected.columns_probe_sql(DIALECT);
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(projected.table())
         .fetch_all(pool)
         .await
@@ -1086,7 +1086,7 @@ async fn run_idempotent(
     scripts: &[String],
 ) -> Result<(), DataStoreError> {
     for script in scripts {
-        sqlx::raw_sql(script)
+        sqlx::raw_sql(sqlx::AssertSqlSafe(script.as_str()))
             .execute(&mut *conn)
             .await
             .map_err(|e| migration_err(name, e))?;
@@ -1122,7 +1122,7 @@ async fn run_recorded(
         }
         let script_err = |e| script_err(name, script, e);
         let mut tx = conn.begin().await.map_err(script_err)?;
-        sqlx::raw_sql(&script.sql)
+        sqlx::raw_sql(sqlx::AssertSqlSafe(script.sql.as_str()))
             .execute(&mut *tx)
             .await
             .map_err(script_err)?;
@@ -1289,7 +1289,7 @@ async fn tx_get_for_update_owned(
     match tx.projected.clone() {
         Some(projected) => {
             let sql = projected.lock_sql(DIALECT);
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(&key)
                 .execute(&mut **tx.conn()?)
                 .await
@@ -1297,7 +1297,7 @@ async fn tx_get_for_update_owned(
         }
         None => {
             let sql = format!("UPDATE data_store SET rev = rev + 1{WHERE_KEY}");
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(&store)
                 .bind(&key)
                 .execute(&mut **tx.conn()?)
@@ -1343,7 +1343,7 @@ async fn tx_select(
     let store = tx.store.clone();
     if let Some(projected) = tx.projected.clone() {
         let sql = projected.select_sql(DIALECT);
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(key)
             .fetch_optional(&mut **tx.conn()?)
             .await
@@ -1356,7 +1356,7 @@ async fn tx_select(
         }));
     }
     let sql = format!("SELECT store_value FROM data_store{WHERE_KEY}");
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&store)
         .bind(key)
         .fetch_optional(&mut **tx.conn()?)
@@ -1433,7 +1433,7 @@ async fn tx_delete(tx: &mut PostgresDataStoreTx, key: &str) -> Result<(), DataSt
     match tx.projected.clone() {
         Some(projected) => {
             let sql = projected.delete_sql(DIALECT);
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(key)
                 .execute(&mut **tx.conn()?)
                 .await
@@ -1441,7 +1441,7 @@ async fn tx_delete(tx: &mut PostgresDataStoreTx, key: &str) -> Result<(), DataSt
         }
         None => {
             let sql = format!("DELETE FROM data_store{WHERE_KEY}");
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(&store)
                 .bind(key)
                 .execute(&mut **tx.conn()?)
@@ -1474,7 +1474,7 @@ async fn tx_delete_if_revision(
     let deleted = match tx.projected.clone() {
         Some(projected) => {
             let sql = projected.delete_if_revision_sql(DIALECT);
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(key)
                 .bind(expected_rev)
                 .execute(&mut **tx.conn()?)
@@ -1484,7 +1484,7 @@ async fn tx_delete_if_revision(
         }
         None => {
             let sql = format!("DELETE FROM data_store{WHERE_KEY} AND rev = $3");
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(&store)
                 .bind(key)
                 .bind(expected_rev)
@@ -1502,14 +1502,14 @@ async fn tx_revision(tx: &mut PostgresDataStoreTx, key: &str) -> Result<i64, Dat
     let row = match tx.projected.clone() {
         Some(projected) => {
             let sql = projected.revision_sql(DIALECT);
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(key)
                 .fetch_optional(&mut **tx.conn()?)
                 .await
         }
         None => {
             let sql = format!("SELECT rev FROM data_store{WHERE_KEY}");
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(&store)
                 .bind(key)
                 .fetch_optional(&mut **tx.conn()?)
@@ -1550,7 +1550,7 @@ async fn tx_put_if_revision(
         }
         let sql = projected.update_if_revision_sql(DIALECT);
         let store = tx.store.clone();
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for cell in &cells {
             query = query.bind(cell.as_deref());
         }
@@ -1585,7 +1585,7 @@ async fn tx_put_if_revision(
          updated_at = CURRENT_TIMESTAMP{WHERE_KEY} AND rev = $4"
     );
     let store = tx.store.clone();
-    let result = sqlx::query(&sql)
+    let result = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&store)
         .bind(key)
         .bind(&json)
@@ -1605,7 +1605,7 @@ async fn tx_update_projected(
 ) -> Result<u64, DataStoreError> {
     let sql = projected.update_sql(DIALECT);
     let store = tx.store.clone();
-    let mut query = sqlx::query(&sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for cell in cells {
         query = query.bind(cell.as_deref());
     }
@@ -1626,7 +1626,7 @@ async fn tx_insert_projected(
 ) -> Result<(), sqlx::Error> {
     let sql = projected.insert_sql(DIALECT);
     let conn = tx.conn().map_err(|_| sqlx::Error::PoolClosed)?;
-    let mut query = sqlx::query(&sql).bind(key);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(key);
     for cell in cells {
         query = query.bind(cell.as_deref());
     }
@@ -1644,7 +1644,7 @@ async fn tx_update(
          updated_at = CURRENT_TIMESTAMP{WHERE_KEY}"
     );
     let store = tx.store.clone();
-    let result = sqlx::query(&sql)
+    let result = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&store)
         .bind(key)
         .bind(json)
@@ -1665,12 +1665,12 @@ async fn tx_insert(tx: &mut PostgresDataStoreTx, key: &str, json: &str) -> Resul
     let conn = tx.conn().map_err(|_| sqlx::Error::PoolClosed)?;
     match legacy {
         Some((tenant, module, version)) => {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO data_store (tenant_id, module_id, module_version, store_name, \
                  store_key, store_value, rev, updated_at) \
                  VALUES ($1, $2, $3, $4, $5, $6, {seed}, CURRENT_TIMESTAMP)",
                 seed = DIALECT.revision_seed()
-            ))
+            )))
             .bind(&tenant)
             .bind(&module)
             .bind(&version)
@@ -1681,11 +1681,11 @@ async fn tx_insert(tx: &mut PostgresDataStoreTx, key: &str, json: &str) -> Resul
             .await?;
         }
         None => {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO data_store (store_name, store_key, store_value, rev, updated_at) \
                  VALUES ($1, $2, $3, {seed}, CURRENT_TIMESTAMP)",
                 seed = DIALECT.revision_seed()
-            ))
+            )))
             .bind(&store)
             .bind(key)
             .bind(json)

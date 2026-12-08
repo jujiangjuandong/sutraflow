@@ -59,7 +59,7 @@ pub async fn fresh_db() -> String {
         .await
         .expect("admin connect");
     let db = format!("sutra_ds_test_{}", DB_SEQ.fetch_add(1, Ordering::Relaxed));
-    sqlx::query(&format!("CREATE DATABASE {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
         .execute(&admin)
         .await
         .expect("create test database");

@@ -324,14 +324,14 @@ async fn an_inbox_check_uses_both_indexes() {
         .await
         .unwrap();
     // The statement `PgInboxStore::check` runs, with its parameters inlined for EXPLAIN.
-    let plan: Vec<String> = sqlx::query_scalar(&format!(
+    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "EXPLAIN SELECT deployment_id FROM inbox_seen \
          WHERE channel = 'orders' AND event_id = 'evt-42' \
            AND (deployment_id = '{dep}' \
                 OR owner_id = (SELECT owner_id FROM deployment_owner WHERE deployment_id = '{dep}')) \
          ORDER BY (deployment_id = '{dep}') DESC LIMIT 1",
         dep = dep_b().as_str()
-    ))
+    )))
     .fetch_all(&pool)
     .await
     .unwrap();

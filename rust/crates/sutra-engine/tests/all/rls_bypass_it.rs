@@ -171,7 +171,7 @@ async fn migrated_db_owned_by_app_role(port: u16, db: &str, owner: &str) -> PgPo
         // `pg_database_owner` — PostgreSQL 15+ no longer grants it to PUBLIC.
         format!("CREATE DATABASE {db} OWNER {owner}"),
     ] {
-        sqlx::query(&stmt)
+        sqlx::query(sqlx::AssertSqlSafe(stmt.as_str()))
             .execute(&admin)
             .await
             .unwrap_or_else(|e| panic!("{stmt}: {e}"));
@@ -260,7 +260,7 @@ async fn rls_inert_posture_is_flagged_for_owners_and_cleared_by_either_remediati
         format!("DROP ROLE IF EXISTS {app}"),
         format!("CREATE ROLE {app} LOGIN PASSWORD 'pw' NOSUPERUSER NOBYPASSRLS"),
     ] {
-        sqlx::query(&stmt)
+        sqlx::query(sqlx::AssertSqlSafe(stmt.as_str()))
             .execute(&admin)
             .await
             .unwrap_or_else(|e| panic!("{stmt}: {e}"));
@@ -283,10 +283,12 @@ async fn rls_inert_posture_is_flagged_for_owners_and_cleared_by_either_remediati
     // Arm 3 — remediation B: keep the owning role, FORCE every flagged table. Applying the
     // diagnostic's own table list is the remediation the message prescribes.
     for table in &diag.inert_tables {
-        sqlx::query(&format!("ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
-            .execute(&owner_pool)
-            .await
-            .unwrap_or_else(|e| panic!("FORCE {table}: {e}"));
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {table} FORCE ROW LEVEL SECURITY"
+        )))
+        .execute(&owner_pool)
+        .await
+        .unwrap_or_else(|e| panic!("FORCE {table}: {e}"));
     }
     assert!(
         check_rls_enforcement_posture(&owner_pool)

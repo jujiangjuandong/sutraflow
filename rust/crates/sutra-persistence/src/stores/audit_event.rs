@@ -711,12 +711,13 @@ impl PgAuditEventStore {
         instance_id: Uuid,
     ) -> Result<Vec<(i64, String)>> {
         let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
-        let rows: Vec<(i64, String)> = sqlx::query_as(&sql_list_media_for_instance())
-            .bind(deployment.as_str())
-            .bind(instance_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(PersistenceError::db("audit_event list media for instance"))?;
+        let rows: Vec<(i64, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql_list_media_for_instance()))
+                .bind(deployment.as_str())
+                .bind(instance_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(PersistenceError::db("audit_event list media for instance"))?;
         tx.commit()
             .await
             .map_err(PersistenceError::db("audit_event list media commit"))?;
@@ -733,7 +734,7 @@ impl PgAuditEventStore {
         batch: i64,
     ) -> Result<u64> {
         let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
-        let deleted = sqlx::query(&sql_delete_expired_batch())
+        let deleted = sqlx::query(sqlx::AssertSqlSafe(sql_delete_expired_batch()))
             .bind(deployment.as_str())
             .bind(retention.as_secs_f64())
             .bind(batch)
@@ -758,14 +759,15 @@ impl PgAuditEventStore {
         limit: i64,
     ) -> Result<Vec<PendingMediaRow>> {
         let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
-        let rows: Vec<(i64, Uuid, String, bool)> = sqlx::query_as(&sql_list_media_page())
-            .bind(deployment.as_str())
-            .bind(after_id)
-            .bind(retention.as_secs_f64())
-            .bind(limit)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(PersistenceError::db("audit_event list media page"))?;
+        let rows: Vec<(i64, Uuid, String, bool)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql_list_media_page()))
+                .bind(deployment.as_str())
+                .bind(after_id)
+                .bind(retention.as_secs_f64())
+                .bind(limit)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(PersistenceError::db("audit_event list media page"))?;
         tx.commit()
             .await
             .map_err(PersistenceError::db("audit_event list media page commit"))?;

@@ -596,11 +596,13 @@ async fn connect(conn: &ConnectionArgs) -> Result<PgConnection, String> {
             if !is_safe_identifier(schema) {
                 return Err(format!("unsafe schema identifier: {schema}"));
             }
-            sqlx::raw_sql(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
-                .execute(&mut db)
-                .await
-                .map_err(|e| format!("cannot create schema {schema}: {e}"))?;
-            sqlx::raw_sql(&format!("SET search_path TO {schema}"))
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "CREATE SCHEMA IF NOT EXISTS {schema}"
+            )))
+            .execute(&mut db)
+            .await
+            .map_err(|e| format!("cannot create schema {schema}: {e}"))?;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET search_path TO {schema}")))
                 .execute(&mut db)
                 .await
                 .map_err(|e| format!("cannot set search_path to {schema}: {e}"))?;

@@ -751,7 +751,7 @@ async fn audit_family_applies_to_fresh_db() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(history, vec![201, 202, 203, 204, 205, 206]);
+    assert_eq!(history, vec![201, 202, 203, 204, 205, 206, 207]);
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables \
          WHERE table_schema = 'public' ORDER BY table_name",
@@ -842,10 +842,10 @@ async fn the_expired_media_lookup_uses_the_media_index_not_a_journal_scan() {
         .unwrap();
 
     let mut conn = pool.acquire().await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "PREPARE expired_media(text, bigint, float8, bigint) AS {}",
         sutra_persistence::stores::list_media_page_sql()
-    ))
+    )))
     .execute(&mut *conn)
     .await
     .unwrap();
@@ -854,10 +854,10 @@ async fn the_expired_media_lookup_uses_the_media_index_not_a_journal_scan() {
         .execute(&mut *conn)
         .await
         .unwrap();
-    let plan: Vec<String> = sqlx::query_scalar(&format!(
+    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "EXPLAIN EXECUTE expired_media('{}', 0, 604800, 1000)",
         dep_a().as_str()
-    ))
+    )))
     .fetch_all(&mut *conn)
     .await
     .unwrap();

@@ -209,7 +209,7 @@ async fn fresh_db() -> (PgPool, String) {
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     );
-    sqlx::query(&format!("CREATE DATABASE {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
         .execute(&admin)
         .await
         .expect("create db");

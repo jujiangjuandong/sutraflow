@@ -303,7 +303,7 @@ pub async fn apply_migrations(conn: &mut PgConnection, scripts: &[MigrationScrip
             .begin()
             .await
             .map_err(PersistenceError::db("begin migration transaction"))?;
-        sqlx::raw_sql(&script.sql)
+        sqlx::raw_sql(sqlx::AssertSqlSafe(script.sql.as_str()))
             .execute(&mut *tx)
             .await
             .map_err(|e| script_failed(script, &e))?;
@@ -395,7 +395,7 @@ async fn apply_locked(conn: &mut PgConnection, script: &MigrationScript) -> Resu
         return Ok(false);
     }
     for statement in split_statements(&script.sql) {
-        sqlx::raw_sql(&statement)
+        sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
             .execute(&mut *conn)
             .await
             .map_err(|e| script_failed(script, &e))?;

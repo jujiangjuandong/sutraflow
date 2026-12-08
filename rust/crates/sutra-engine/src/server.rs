@@ -4750,7 +4750,7 @@ mod tests {
                 "retention_it_{}",
                 DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             );
-            sqlx::query(&format!("CREATE DATABASE {db}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
                 .execute(&admin)
                 .await
                 .expect("create database");
@@ -4829,7 +4829,7 @@ mod tests {
                 "retention_audit_{}",
                 DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             );
-            sqlx::query(&format!("CREATE DATABASE {db}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
                 .execute(&admin)
                 .await
                 .expect("create database");
@@ -4899,7 +4899,7 @@ mod tests {
                 "retention_engine_{}",
                 DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             );
-            sqlx::query(&format!("CREATE DATABASE {db}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
                 .execute(&admin)
                 .await
                 .expect("create database");

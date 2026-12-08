@@ -257,9 +257,9 @@ impl PgHumanTaskStore {
         task_id: Uuid,
     ) -> Result<Option<HumanTaskRow>> {
         let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "{SQL_SELECT} WHERE deployment_id = $1 AND task_id = $2"
-        ))
+        )))
         .bind(deployment.as_str())
         .bind(task_id)
         .fetch_optional(&mut *tx)
@@ -281,9 +281,9 @@ impl PgHumanTaskStore {
         instance_id: Uuid,
     ) -> Result<Vec<HumanTaskRow>> {
         let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "{SQL_SELECT} WHERE deployment_id = $1 AND instance_id = $2 ORDER BY created_at"
-        ))
+        )))
         .bind(deployment.as_str())
         .bind(instance_id)
         .fetch_all(&mut *tx)
@@ -316,9 +316,9 @@ impl PgHumanTaskStore {
         // Lock + legality read first: `FOR UPDATE` serialises concurrent ops on this row, and
         // the legal-source check reads the TRUE current state (the version guard alone cannot
         // express "OPEN or ASSIGNED").
-        let before = sqlx::query(&format!(
+        let before = sqlx::query(sqlx::AssertSqlSafe(format!(
             "{SQL_SELECT} WHERE deployment_id = $1 AND task_id = $2 FOR UPDATE"
-        ))
+        )))
         .bind(deployment.as_str())
         .bind(task_id)
         .fetch_optional(&mut *conn)
@@ -378,7 +378,7 @@ impl PgHumanTaskStore {
         macro_rules! update {
             ($sql:literal, $($b:expr),* $(,)?) => {{
                 let sql = format!("{}{}", $sql, SQL_RETURNING);
-                let q = sqlx::query(sql.as_str())
+                let q = sqlx::query(sqlx::AssertSqlSafe(sql))
                     .bind(deployment.as_str())
                     .bind(task_id)
                     .bind(before.version)

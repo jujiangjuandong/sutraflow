@@ -10,7 +10,7 @@ publish.workspace = true
 sutra-channels = { path = "../sutra-channels" }
 sutra-transport-spi = { path = "../sutra-transport-spi" }
 sutra-persistence = { path = "../sutra-persistence" }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "sync", "time"] }
 tracing = { workspace = true }
 inventory = "0.3.24"

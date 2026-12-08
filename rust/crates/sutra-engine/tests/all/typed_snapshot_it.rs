@@ -61,7 +61,7 @@ async fn fresh_pool() -> PgPool {
         .await
         .expect("admin pool");
     let db = format!("typed_snapshot_{}", DB_SEQ.fetch_add(1, Ordering::SeqCst));
-    sqlx::query(&format!("CREATE DATABASE {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
         .execute(&admin)
         .await
         .expect("create database");

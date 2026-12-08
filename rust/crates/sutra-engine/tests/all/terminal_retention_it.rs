@@ -65,7 +65,7 @@ async fn fresh_pool() -> PgPool {
         .await
         .expect("admin pool");
     let db = format!("retention_bridge_{}", DB_SEQ.fetch_add(1, Ordering::SeqCst));
-    sqlx::query(&format!("CREATE DATABASE {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
         .execute(&admin)
         .await
         .expect("create database");
@@ -202,7 +202,7 @@ async fn read_row(pool: &PgPool, id: Uuid) -> Option<Row> {
 }
 
 async fn count(pool: &PgPool, sql: &str, id: Uuid) -> i64 {
-    sqlx::query_scalar::<_, i64>(sql)
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
         .bind(DEP)
         .bind(id)
         .fetch_one(pool)

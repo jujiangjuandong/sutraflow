@@ -31,6 +31,17 @@ via Identity Provider SPI (new `sutra-identity-spi` crate — users/groups are
 external by principle §2.1). API: `/sutra/tasks/*` (query/claim/complete/…)
 mirroring Flowable TaskService semantics, not its REST paths.
 
+**SF03 update (2026-12-08):** implemented on `agent/sf03-a-human-task-entity`
+as designed — `human_task` table in the engine DB (not a separate identity
+crate; the SPI is `TaskIdentityProvider` in `sutra-engine`, `inventory`-
+pluggable with a claims-only default), `<q:task>` binding on `userTask`,
+task lifecycle in the step-commit transaction, deployment-scoped
+`/deployments/{d}/tasks/*` API, TASK_* audit events. 24/24 live probes pass
+on PostgreSQL 16 (`docs/SF03-HT-PROBE-MATRIX.md`). Still open vs Flowable:
+attachments, task-due scheduler actions, standalone task-cancel verb,
+multi-instance human tasks (D9 — still fails closed), and a full external
+directory behind the IdP SPI (K5/M23 PARTIAL).
+
 ## P0 — Multi-instance depth (SF04)
 
 `MultiInstance` node exists (sequential flag, loopCardinality,

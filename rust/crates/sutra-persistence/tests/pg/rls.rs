@@ -24,7 +24,7 @@ use crate::fixture::{create_app_role, dep_a, dep_b, fresh_pool_named, now_micros
 /// Runs one statement batch as `role` with the GUC set (or not) inside a transaction.
 async fn count_as(pool: &sqlx::PgPool, role: &str, guc: Option<&DeploymentId>, table: &str) -> i64 {
     let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql(&format!("SET LOCAL ROLE {role}"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {role}")))
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -34,10 +34,11 @@ async fn count_as(pool: &sqlx::PgPool, role: &str, guc: Option<&DeploymentId>, t
             .unwrap();
     }
     // Intentionally NO deployment_id WHERE clause: only RLS can be doing the filtering.
-    let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
+    let count: i64 =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
     tx.commit().await.unwrap();
     count
 }
@@ -49,7 +50,7 @@ async fn insert_instance_as(
     row_dep: &DeploymentId,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::raw_sql(&format!("SET LOCAL ROLE {role}"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {role}")))
         .execute(&mut *tx)
         .await?;
     sqlx::query("SELECT set_config('sutra.deployment_id', $1, true)")
@@ -173,7 +174,7 @@ async fn inbox_seen_cross_deployment_select_blocked() {
     let role = create_app_role(&pool, &["inbox_seen"]).await;
 
     let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql(&format!("SET LOCAL ROLE {role}"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {role}")))
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -206,7 +207,7 @@ async fn unset_deployment_guc_sees_nothing() {
     let role = create_app_role(&pool, &["inbox_seen"]).await;
 
     let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql(&format!("SET LOCAL ROLE {role}"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {role}")))
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -233,7 +234,7 @@ async fn table_owner_still_sees_everything() {
     let role = create_app_role(&pool, &["inbox_seen"]).await;
 
     let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql(&format!("SET LOCAL ROLE {role}"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {role}")))
         .execute(&mut *tx)
         .await
         .unwrap();

@@ -1100,11 +1100,11 @@ pub(crate) async fn insert_active_row(
 ) {
     let archive = sutra_loader::read_archive(bytes).unwrap();
     let id = archive.deployment.id.value().to_string();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO deployment_archive (deployment_id, slot, tenant, module, version, status, \
          revision, bytes, checksum, activated_at) VALUES ($1, $2, 't1', $3, $4, 'active', 1, $5, \
          $1, now() - interval '{age}')"
-    ))
+    )))
     .bind(&id)
     .bind(format!("t1--{module}--{version}"))
     .bind(module)
@@ -1513,11 +1513,11 @@ async fn rows_sharing_a_channel_name_settle_on_the_earliest_and_the_boot_survive
             .id
             .value()
             .to_string();
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO deployment_archive (deployment_id, slot, tenant, module, version, status, \
              revision, bytes, checksum, activated_at) VALUES ($1, $2, 'unlabeled', 'unlabeled', \
              'unlabeled', 'active', 1, $3, $1, now() - interval '{age}')"
-        ))
+        )))
         .bind(&id)
         .bind(format!("unlabeled--unlabeled--unlabeled--{id}"))
         .bind(bytes.as_slice())

@@ -55,6 +55,7 @@ async fn transition(
     out
 }
 
+#[ignore = "docker"]
 #[tokio::test]
 async fn create_get_and_list_round_trip() {
     let pool = fresh_pool().await;
@@ -79,6 +80,7 @@ async fn create_get_and_list_round_trip() {
     assert_eq!(listed.len(), 1);
 }
 
+#[ignore = "docker"]
 #[tokio::test]
 async fn open_task_claim_unclaim_assign_delegate_resolve() {
     let pool = fresh_pool().await;
@@ -198,6 +200,7 @@ async fn open_task_claim_unclaim_assign_delegate_resolve() {
     let _ = store;
 }
 
+#[ignore = "docker"]
 #[tokio::test]
 async fn cancel_records_reason_and_sweeps_by_instance_and_node() {
     let pool = fresh_pool().await;
@@ -266,6 +269,7 @@ async fn cancel_records_reason_and_sweeps_by_instance_and_node() {
     );
 }
 
+#[ignore = "docker"]
 #[tokio::test]
 async fn history_rows_record_every_transition() {
     let pool = fresh_pool().await;
@@ -317,6 +321,7 @@ async fn history_rows_record_every_transition() {
     assert_eq!(rows[2].3, 3);
 }
 
+#[ignore = "docker"]
 #[tokio::test]
 async fn deployments_are_isolated() {
     let pool = fresh_pool().await;
@@ -338,6 +343,7 @@ async fn deployments_are_isolated() {
     );
 }
 
+#[ignore = "docker"]
 #[tokio::test]
 async fn duplicate_activity_instance_key_is_rejected() {
     let pool = fresh_pool().await;
@@ -358,6 +364,7 @@ async fn duplicate_activity_instance_key_is_rejected() {
     );
 }
 
+#[ignore = "docker"]
 #[tokio::test]
 async fn due_and_follow_up_dates_round_trip() {
     let pool = fresh_pool().await;
@@ -382,6 +389,7 @@ fn filter() -> HumanTaskFilter {
     HumanTaskFilter::default()
 }
 
+#[ignore = "docker"]
 #[tokio::test]
 async fn list_page_filters_by_status_tenant_node_instance_and_name() {
     let pool = fresh_pool().await;
@@ -506,6 +514,7 @@ async fn list_page_filters_by_status_tenant_node_instance_and_name() {
     assert_eq!(total, 2);
 }
 
+#[ignore = "docker"]
 #[tokio::test]
 async fn list_page_paginates_newest_first() {
     let pool = fresh_pool().await;
@@ -532,6 +541,7 @@ async fn list_page_paginates_newest_first() {
     assert!(page1[0].created_at >= page1[1].created_at);
 }
 
+#[ignore = "docker"]
 #[tokio::test]
 async fn comments_and_identity_links_round_trip_in_order() {
     let pool = fresh_pool().await;
@@ -588,6 +598,7 @@ async fn comments_and_identity_links_round_trip_in_order() {
     );
 }
 
+#[ignore = "docker"]
 #[tokio::test]
 async fn local_variables_round_trip_and_terminal_write_fails() {
     let pool = fresh_pool().await;
@@ -638,6 +649,7 @@ async fn local_variables_round_trip_and_terminal_write_fails() {
     .is_err());
 }
 
+#[ignore = "docker"]
 #[tokio::test]
 async fn task_event_seq_allocates_from_the_task_band_monotonically() {
     let pool = fresh_pool().await;

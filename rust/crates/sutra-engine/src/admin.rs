@@ -791,19 +791,14 @@ mod tests {
         use rsa::traits::PublicKeyParts as _;
         static KEY: std::sync::OnceLock<(String, String, String)> = std::sync::OnceLock::new();
         KEY.get_or_init(|| {
-            let key =
-                rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).expect("test RSA keygen");
+            let key = rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("test RSA keygen");
             let pem = key
                 .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
                 .expect("PKCS#8 PEM")
                 .to_string();
             let b64url =
-                |bytes: Vec<u8>| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-            (
-                pem,
-                b64url(key.n().to_bytes_be()),
-                b64url(key.e().to_bytes_be()),
-            )
+                |bytes: Box<[u8]>| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+            (pem, b64url(key.n_bytes()), b64url(key.e_bytes()))
         })
     }
 
