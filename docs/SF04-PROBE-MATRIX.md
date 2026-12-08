@@ -11,8 +11,8 @@ already deployable-shaped.
 
 | Probe | Scenario | Flowable 8 expected | SutraFlow today | Status |
 |---|---|---|---|---|
-| PAR-012 | Parallel MI (`isSequential=false`, `loopCardinality=2`) over a `<q:task>` userTask | 2 concurrent runtime tasks under the MI activity; each independently claimable/completable; instance parks on both; completing one leaves the other OPEN; `nrOfInstances=2`, `nrOfActive`/`nrOfCompleted` track per completion | deploy rejected `SUTRA.CONFIG.BPMN.UNSUPPORTED_ELEMENT` (looped userTask, loader.rs:709) | **BLOCKED → SF04-B** |
-| PAR-013 | Sequential MI (`isSequential=true`, `loopCardinality=2`) over a `<q:task>` userTask | exactly 1 active task at a time; iteration 2's task appears only after iteration 1 completes; strict serial order | same load rejection | **BLOCKED → SF04-B** |
+| PAR-012 | Parallel MI (`isSequential=false`, `loopCardinality=2`) over a `<q:task>` userTask | 2 concurrent runtime tasks under the MI activity; each independently claimable/completable; instance parks on both; completing one leaves the other OPEN; `nrOfInstances=2`, `nrOfActive`/`nrOfCompleted` track per completion | `sutra lint` → `SUTRA.CONFIG.BPMN.UNSUPPORTED_ELEMENT` (looped userTask, loader.rs:709) — verified 2026-12-09 | **BLOCKED → SF04-B** |
+| PAR-013 | Sequential MI (`isSequential=true`, `loopCardinality=2`) over a `<q:task>` userTask | exactly 1 active task at a time; iteration 2's task appears only after iteration 1 completes; strict serial order | same lint-verified load rejection | **BLOCKED → SF04-B** |
 
 ## Acceptance assertions (to encode in the runner)
 
