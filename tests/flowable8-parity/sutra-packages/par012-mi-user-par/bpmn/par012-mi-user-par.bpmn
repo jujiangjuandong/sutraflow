@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:q="urn:sutra:q:1.0"
+                  id="Definitions_par012" targetNamespace="urn:sutra:parity:par012:1.0.0">
+  <bpmn:process id="par012-mi-user-par" name="PAR-012 parallel MI userTask" isExecutable="true">
+    <bpmn:extensionElements><q:audit events="all"/></bpmn:extensionElements>
+    <bpmn:startEvent id="Start">
+      <bpmn:extensionElements>
+        <q:source channel="par12-start"/>
+        <q:alias name="e2eId" expression="payload.e2eId" unique="true" onConflict="correlate"/>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="MIUser"/>
+    <!-- SF04 target semantics (ADR-SF04-01 §6): two concurrent iterations, each a
+         managed human task with its own activity_instance_id; the instance parks
+         on BOTH waits. Today the loader rejects looped userTask
+         (SUTRA.CONFIG.BPMN.UNSUPPORTED_ELEMENT) — same honest posture as PAR-011. -->
+    <bpmn:userTask id="MIUser" name="MI review x2">
+      <bpmn:extensionElements>
+        <q:task candidateUsers="ann,alice,bob" candidateGroups="finance" priority="50"/>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f1</bpmn:incoming><bpmn:outgoing>f2</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="false">
+        <bpmn:loopCardinality>2</bpmn:loopCardinality>
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:userTask>
+    <bpmn:sequenceFlow id="f2" sourceRef="MIUser" targetRef="End"/>
+    <bpmn:endEvent id="End"><bpmn:incoming>f2</bpmn:incoming></bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

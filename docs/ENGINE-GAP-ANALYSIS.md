@@ -69,6 +69,15 @@ designing — SF04 starts with a semantic probe suite.
   design must therefore introduce real per-instance activity identity first
   (SF02-02), not assume the MI loop can host tasks.
 
+**SF04-A update (2026-12-09):** design accepted-for-implementation in
+`docs/SF04-MULTI-INSTANCE-ADR.md`. Core decision: the wait frontier becomes
+`(node_id, activity_instance_id)`-keyed (the `waiting_event` activity column
+deferred in SF02-B §6 is now required — MI is its consumer), an MI runtime
+record lives in the snapshot, and parallel MI fans out N independently
+parkable iterations. `sequential` becomes honored via `max_active = 1` on the
+same record. Still open per the ADR: dynamic add/remove (SF05), voting
+semantics, LoopDataOutputRef.
+
 **SF02-B update (2026-12-04):** `activity_instance_id` now exists — every
 node activation mints `<instance_id>:<activation_seq>`, each MI/loop
 iteration reports its own `NODE_ENTERED`/`NODE_LEFT` under a distinct id
