@@ -48,7 +48,7 @@ use uuid::Uuid;
 
 use sutra_channels::bridge::{
     replica_id, AliasRecord, InstanceBridge, InstanceClaimOutcome, OutboxEmission,
-    SuspendedInstance, TimerWaitRecord,
+    SuspendedInstance, TimerWaitRecord, WaitKey,
 };
 use sutra_channels::codes as channel_codes;
 use sutra_channels::diag::Diagnostic;
@@ -60,7 +60,7 @@ use sutra_persistence::snapshot::{InstanceSnapshot, RawSnapshot, SnapshotCrypto}
 use crate::snapshot_values;
 use sutra_persistence::step::{
     commit_step_with_timers_releasing_retiring_gated, CommitGate as _, StepAlias, StepSubject,
-    StepTaskWrite, StepTimerWait, StepWait, StepWrite,
+    StepTaskWrite, StepTimerWait, StepWait, StepWrite, WaitRef,
 };
 use sutra_persistence::stores::{
     DeadLetterRow, InboxSeenState, InboxStore, InstanceStore, NewHumanTask, OutboxEntry,
@@ -737,10 +737,12 @@ fn outbox_entries(
         .collect()
 }
 
-/// [`TimerWaitRecord`]s (RFC 3339 due-at) → step timer rows.
+/// [`TimerWaitRecord`]s (RFC 3339 due-at) → step timer rows, expanded per bound activity
+/// instance exactly like [`Self::step_waits`] so a TIMER upsert lands on the SAME
+/// `(node, activity_instance_id)` primary-key row the MESSAGE record wrote.
 fn step_timer_waits(
     timer_waits: &[TimerWaitRecord],
-    process_id: &str,
+    snapshot: &SuspendedInstance,
 ) -> Result<Vec<StepTimerWait>, Diagnostic> {
     timer_waits
         .iter()
@@ -756,13 +758,25 @@ fn step_timer_waits(
                             ),
                         )
                     })?;
-            Ok(StepTimerWait {
+            let base = || StepTimerWait {
                 node_id: t.node_id.clone(),
-                process_id: process_id.to_string(),
+                activity_instance_id: None,
+                process_id: snapshot.process_id.clone(),
                 due_at,
+            };
+            Ok(match snapshot.wait_activity.get(&t.node_id) {
+                Some(aiis) if !aiis.is_empty() => aiis
+                    .iter()
+                    .map(|aii| StepTimerWait {
+                        activity_instance_id: Some(aii.clone()),
+                        ..base()
+                    })
+                    .collect(),
+                _ => vec![base()],
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()
+        .map(|rows| rows.into_iter().flatten().collect())
 }
 
 /// Parse an RFC 3339 task timestamp (`<q:task @dueDate>`/`@followUpDate` resolved values).
@@ -785,7 +799,7 @@ impl PersistenceBridge {
         &self,
         snapshot: &SuspendedInstance,
         instance: Uuid,
-        satisfied_wait_nodes: &[String],
+        satisfied_waits: &[WaitKey],
     ) -> Result<Vec<StepTaskWrite>, Diagnostic> {
         // Cancel sweeps run BEFORE creates: a `CancelNode` fence names the wait's
         // `activity_instance_id`, and a node re-parked by this same step carries the NEW
@@ -795,10 +809,18 @@ impl PersistenceBridge {
         // `(instance, activity_instance_id)` unique index means a fresh park's aii
         // cannot already have a task row.
         let mut writes = Vec::new();
-        for node in satisfied_wait_nodes {
+        for wait in satisfied_waits {
             writes.push(StepTaskWrite::CancelNode {
-                node_id: node.clone(),
-                activity_instance_id: snapshot.wait_activity.get(node).cloned(),
+                node_id: wait.node_id.clone(),
+                // An activity-fenced resolution sweeps only THAT activation's task; a
+                // node-level one falls back to the snapshot's bound activation (the
+                // pre-MI single-wait shape — `wait_activity` holds exactly one aii).
+                activity_instance_id: wait.activity_instance_id.clone().or_else(|| {
+                    snapshot
+                        .wait_activity
+                        .get(&wait.node_id)
+                        .and_then(|bound| bound.last().cloned())
+                }),
                 reason: "WAIT_RESOLVED".to_string(),
             });
         }
@@ -829,6 +851,36 @@ impl PersistenceBridge {
         }
         Ok(writes)
     }
+
+    /// The wait rows a park step records: one `waiting_event` row PER bound activity
+    /// instance (SF04-B — a parallel multi-instance node parks N rows under one node id),
+    /// falling back to a single unscoped row for waits with no activity binding (legacy
+    /// snapshots, and wait kinds that carry no aii).
+    fn step_waits(snapshot: &SuspendedInstance) -> Vec<StepWait> {
+        snapshot
+            .waiting_nodes
+            .iter()
+            .flat_map(|node| {
+                let base = || StepWait {
+                    node_id: node.clone(),
+                    process_id: snapshot.process_id.clone(),
+                    correlation_key: None,
+                    activity_instance_id: None,
+                };
+                match snapshot.wait_activity.get(node) {
+                    Some(aiis) if !aiis.is_empty() => aiis
+                        .iter()
+                        .map(|aii| StepWait {
+                            activity_instance_id: Some(aii.clone()),
+                            ..base()
+                        })
+                        .collect(),
+                    _ => vec![base()],
+                }
+            })
+            .collect()
+    }
+
     /// The shared wait→wait commit body: `task_writes` are the caller-assembled managed-task
     /// writes (creates + non-task cancel sweeps for [`Self::commit_repark_retiring`]; a
     /// leading `Complete` plus the same set for [`Self::commit_task_complete`]).
@@ -838,7 +890,7 @@ impl PersistenceBridge {
         deployment: &sutra_executor::DeploymentId,
         instance_id: &str,
         snapshot: &SuspendedInstance,
-        satisfied_wait_nodes: &[String],
+        satisfied_waits: &[WaitKey],
         aliases: &[AliasRecord],
         timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
@@ -851,16 +903,14 @@ impl PersistenceBridge {
             deployment: dep.clone(),
             instance_id: instance,
             snapshot: self.encode_snapshot(snapshot, instance_id)?,
-            waits: snapshot
-                .waiting_nodes
+            waits: Self::step_waits(snapshot),
+            resolved_waits: satisfied_waits
                 .iter()
-                .map(|node| StepWait {
-                    node_id: node.clone(),
-                    process_id: snapshot.process_id.clone(),
-                    correlation_key: None,
+                .map(|wait| WaitRef {
+                    node_id: wait.node_id.clone(),
+                    activity_instance_id: wait.activity_instance_id.clone(),
                 })
                 .collect(),
-            resolved_waits: satisfied_wait_nodes.to_vec(),
             aliases: aliases
                 .iter()
                 .map(|a| StepAlias {
@@ -880,7 +930,7 @@ impl PersistenceBridge {
             inbox_seen: self.pending_for(&dep),
             tasks: task_writes,
         };
-        let timers = step_timer_waits(timer_waits, &snapshot.process_id)?;
+        let timers = step_timer_waits(timer_waits, snapshot)?;
         // Re-park = the wait→wait shape of a RESUMED step: the claim taken before rehydrate
         // is handed back inside this same transaction, so the new frontier and the
         // hand-back become visible together (and a crash before the commit leaves the claim
@@ -923,7 +973,7 @@ impl PersistenceBridge {
         info!(
             instance_id,
             deployment = deployment.value(),
-            satisfied = ?satisfied_wait_nodes,
+            satisfied = ?satisfied_waits,
             retired_aliases = retired.len(),
             waiting = ?snapshot.waiting_nodes,
             timers = timer_waits.len(),
@@ -1145,15 +1195,7 @@ impl InstanceBridge for PersistenceBridge {
             deployment: dep.clone(),
             instance_id: instance,
             snapshot: self.encode_snapshot(snapshot, instance_id)?,
-            waits: snapshot
-                .waiting_nodes
-                .iter()
-                .map(|node| StepWait {
-                    node_id: node.clone(),
-                    process_id: snapshot.process_id.clone(),
-                    correlation_key: None,
-                })
-                .collect(),
+            waits: Self::step_waits(snapshot),
             resolved_waits: Vec::new(),
             aliases: aliases
                 .iter()
@@ -1171,7 +1213,7 @@ impl InstanceBridge for PersistenceBridge {
             inbox_seen: self.pending_for(&dep),
             tasks: self.step_task_writes(snapshot, instance, &[])?,
         };
-        let timers = step_timer_waits(timer_waits, &snapshot.process_id)?;
+        let timers = step_timer_waits(timer_waits, snapshot)?;
         let reserved = self.reserve_local(&mut step.outbox);
         // NO claim, and nothing to release: a park is the FIRST persist of a NEW instance
         // (the dispatcher's park arm is the sole caller, with an id minted microseconds ago
@@ -1311,7 +1353,7 @@ impl InstanceBridge for PersistenceBridge {
         deployment: &sutra_executor::DeploymentId,
         instance_id: &str,
         snapshot: &SuspendedInstance,
-        satisfied_wait_nodes: &[String],
+        satisfied_waits: &[WaitKey],
         aliases: &[AliasRecord],
         timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
@@ -1320,7 +1362,7 @@ impl InstanceBridge for PersistenceBridge {
             deployment,
             instance_id,
             snapshot,
-            satisfied_wait_nodes,
+            satisfied_waits,
             aliases,
             timer_waits,
             emissions,
@@ -1334,19 +1376,19 @@ impl InstanceBridge for PersistenceBridge {
         deployment: &sutra_executor::DeploymentId,
         instance_id: &str,
         snapshot: &SuspendedInstance,
-        satisfied_wait_nodes: &[String],
+        satisfied_waits: &[WaitKey],
         aliases: &[AliasRecord],
         timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
         retired_aliases: &[AliasRecord],
     ) -> Result<(), Diagnostic> {
         let instance = parse_instance(instance_id)?;
-        let task_writes = self.step_task_writes(snapshot, instance, satisfied_wait_nodes)?;
+        let task_writes = self.step_task_writes(snapshot, instance, satisfied_waits)?;
         self.repark_commit(
             deployment,
             instance_id,
             snapshot,
-            satisfied_wait_nodes,
+            satisfied_waits,
             aliases,
             timer_waits,
             emissions,
@@ -1364,7 +1406,7 @@ impl InstanceBridge for PersistenceBridge {
         expected_version: Option<i32>,
         actor: Option<&str>,
         snapshot: &SuspendedInstance,
-        satisfied_wait_nodes: &[String],
+        satisfied_waits: &[WaitKey],
         aliases: &[AliasRecord],
         timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
@@ -1385,12 +1427,12 @@ impl InstanceBridge for PersistenceBridge {
             expected_version,
             actor: actor.map(str::to_string),
         }];
-        task_writes.extend(self.step_task_writes(snapshot, instance, satisfied_wait_nodes)?);
+        task_writes.extend(self.step_task_writes(snapshot, instance, satisfied_waits)?);
         self.repark_commit(
             deployment,
             instance_id,
             snapshot,
-            satisfied_wait_nodes,
+            satisfied_waits,
             aliases,
             timer_waits,
             emissions,

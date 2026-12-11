@@ -29,6 +29,7 @@ use crate::ack::DeferredAckRegistry;
 use crate::bridge::{
     auth_ref_to_json, cloud_event_to_json, new_uuid, AliasRecord, InstanceBridge,
     InstanceClaimOutcome, OutboxEmission, PendingHumanTask, SuspendedInstance, TimerWaitRecord,
+    WaitKey,
 };
 use crate::capacity::{
     CallSelector, CapacityPoolStore, SlotAcquisition, SlotDirection, SlotRequest,
@@ -259,6 +260,11 @@ pub(crate) struct TaskCompletion {
     pub task_id: String,
     pub expected_version: Option<i32>,
     pub actor: Option<String>,
+    /// The wait node the completing task was parked under — with `activity_instance_id`
+    /// it fences the step's wait resolution to THAT activation (SF04-B: one iteration of
+    /// a multi-instance userTask completes without resolving its siblings' waits).
+    pub node_id: String,
+    pub activity_instance_id: Option<String>,
 }
 
 // The handoff payload crosses shard queues: `Send` data only. `FeelValue` (inside
@@ -3756,12 +3762,12 @@ impl ChannelEngine {
             // unique key still fences those.
             if let Some(expected) = &request.activity_instance_id {
                 if let Some(bound) = snapshot.wait_activity.get(&request.node_id) {
-                    if bound != expected {
+                    if !bound.contains(expected) {
                         return Err(Diagnostic::error(
                             codes::RUNTIME_RESUME_NOT_WAITING,
                             format!(
-                                "Instance {} is parked at '{}' under activity \
-                                 '{bound}', not the task's '{expected}'; this completion \
+                                "Instance {} is parked at '{}' under activities \
+                                 {bound:?}, not the task's '{expected}'; this completion \
                                  names a superseded activation and is refused — nothing was \
                                  executed.",
                                 request.instance_id, request.node_id
@@ -3867,6 +3873,8 @@ impl ChannelEngine {
                 task_id: request.task_id.clone(),
                 expected_version: request.expected_version,
                 actor: request.actor.clone(),
+                node_id: request.node_id.clone(),
+                activity_instance_id: request.activity_instance_id.clone(),
             };
             let outcome = self
                 .commit_resume_outcome(
@@ -4201,7 +4209,7 @@ impl ChannelEngine {
                                 tc.expected_version,
                                 tc.actor.as_deref(),
                                 &new_snapshot,
-                                &resolved,
+                                &wait_keys(&resolved, task_completion),
                                 &aliases,
                                 &timer_records(&timer_waits),
                                 &emissions,
@@ -4215,7 +4223,7 @@ impl ChannelEngine {
                                 pinned,
                                 &instance_id,
                                 &new_snapshot,
-                                &resolved,
+                                &wait_keys(&resolved, task_completion),
                                 &aliases,
                                 &timer_records(&timer_waits),
                                 &emissions,
@@ -6089,7 +6097,7 @@ impl ChannelEngine {
                             tc.expected_version,
                             tc.actor.as_deref(),
                             &snapshot,
-                            &resolved,
+                            &wait_keys(&resolved, stored.task_completion.as_ref()),
                             &records,
                             &timer_records(&chain.pending_timers),
                             &emissions,
@@ -6102,7 +6110,7 @@ impl ChannelEngine {
                             &chain.deployment,
                             &chain.instance_id,
                             &snapshot,
-                            &resolved,
+                            &wait_keys(&resolved, stored.task_completion.as_ref()),
                             &records,
                             &timer_records(&chain.pending_timers),
                             &emissions,
@@ -7117,8 +7125,9 @@ pub struct InlineChain {
     /// The activation high-water the chain's passes reached (the `sutra.activationSeq`
     /// seed the next resume continues from).
     activation_seq: u64,
-    /// The wait→`activity_instance_id` bindings the chain's passes reached.
-    wait_activity: BTreeMap<String, String>,
+    /// The wait→`activity_instance_id`s bindings the chain's passes reached (several per
+    /// node when a multi-instance inner activity parks concurrent iterations, SF04).
+    wait_activity: BTreeMap<String, Vec<String>>,
     /// Managed `<q:task>` parks the chain's passes emitted (SF03-A) — accumulated across
     /// passes like `fresh_waits`, mapped to `PendingHumanTask` at the durable park.
     pending_tasks: Vec<sutra_executor::PendingTask>,
@@ -7200,7 +7209,7 @@ struct StoredPass {
     retry_attempts: BTreeMap<String, u32>,
     retry_backoff: BTreeMap<String, String>,
     activation_seq: u64,
-    wait_activity: BTreeMap<String, String>,
+    wait_activity: BTreeMap<String, Vec<String>>,
     pending_tasks: Vec<sutra_executor::PendingTask>,
     fresh_waits: Vec<String>,
     relay_alias: Option<(String, String)>,
@@ -7628,6 +7637,23 @@ fn resolved_with_fresh(
         }
     }
     out
+}
+
+/// The [`WaitKey`] set a resume step resolves: every resolved node at node level, EXCEPT the
+/// node a managed-task completion names — that one resolves fenced to the completing task's
+/// `activity_instance_id` (SF04-B), so one multi-instance iteration's completion frees only
+/// its own wait row and leaves sibling iterations parked.
+fn wait_keys(resolved: &[String], task_completion: Option<&TaskCompletion>) -> Vec<WaitKey> {
+    resolved
+        .iter()
+        .map(|node| match task_completion {
+            Some(tc) if tc.node_id == *node => match &tc.activity_instance_id {
+                Some(aii) => WaitKey::activity(node.clone(), aii.clone()),
+                None => WaitKey::node(node.clone()),
+            },
+            _ => WaitKey::node(node.clone()),
+        })
+        .collect()
 }
 
 /// The alias rows a resume step RETIRES: the correlation keys of the waits it resolved, so a

@@ -178,10 +178,10 @@ pub enum StatefulExecResult {
         /// engine restart. Shared with sub-state scopes through `InnerCtx`, so it counts
         /// EVERY activation of the instance, not just the top-level pass's.
         activation_seq: u64,
-        /// Per parked wait node, the `activity_instance_id` it parked under
-        /// (`sutra.waitAct.<nodeId>`). Lets a resume name the SAME activity on `NODE_LEFT`
-        /// and, later, fence a late relay to the activity that actually waited.
-        wait_activity: BTreeMap<String, String>,
+        /// Per parked wait node, the `activity_instance_id`s it parked under
+        /// (`sutra.waitAct.<nodeId>`, several when a multi-instance inner activity parks
+        /// concurrent iterations at one node — SF04).
+        wait_activity: BTreeMap<String, Vec<String>>,
         /// Managed human tasks this pass parked FRESH (`<q:task>` userTasks, SF03-A). The
         /// park step turns each into a `human_task` row in the same commit as the snapshot —
         /// an in-memory hand-off only, never persisted here (the row is the authority).
@@ -655,7 +655,7 @@ impl TokenExecutor {
         prior_retry_attempts: &BTreeMap<String, u32>,
         prior_retry_backoff: &BTreeMap<String, String>,
         prior_activation_seq: u64,
-        prior_wait_activity: &BTreeMap<String, String>,
+        prior_wait_activity: &BTreeMap<String, Vec<String>>,
     ) -> Result<StatefulExecResult, ExecError> {
         self.resume_inner(
             process,
@@ -709,7 +709,7 @@ impl TokenExecutor {
         prior_retry_attempts: &BTreeMap<String, u32>,
         prior_retry_backoff: &BTreeMap<String, String>,
         prior_activation_seq: u64,
-        prior_wait_activity: &BTreeMap<String, String>,
+        prior_wait_activity: &BTreeMap<String, Vec<String>>,
     ) -> Result<StatefulExecResult, ExecError> {
         self.resume_inner(
             process,
@@ -795,7 +795,7 @@ impl TokenExecutor {
         prior_retry_attempts: &BTreeMap<String, u32>,
         prior_retry_backoff: &BTreeMap<String, String>,
         prior_activation_seq: u64,
-        prior_wait_activity: &BTreeMap<String, String>,
+        prior_wait_activity: &BTreeMap<String, Vec<String>>,
     ) -> Result<StatefulExecResult, ExecError> {
         self.resume_inner(
             process,
@@ -847,7 +847,7 @@ impl TokenExecutor {
         prior_retry_attempts: &BTreeMap<String, u32>,
         prior_retry_backoff: &BTreeMap<String, String>,
         prior_activation_seq: u64,
-        prior_wait_activity: &BTreeMap<String, String>,
+        prior_wait_activity: &BTreeMap<String, Vec<String>>,
         correlation: CoverageCorrelation,
     ) -> Result<StatefulExecResult, ExecError> {
         self.resume_inner(
@@ -896,7 +896,7 @@ impl TokenExecutor {
         prior_retry_attempts: &BTreeMap<String, u32>,
         prior_retry_backoff: &BTreeMap<String, String>,
         prior_activation_seq: u64,
-        prior_wait_activity: &BTreeMap<String, String>,
+        prior_wait_activity: &BTreeMap<String, Vec<String>>,
     ) -> Result<StatefulExecResult, ExecError> {
         let fired = match process.node(&fire.node_id) {
             Ok(Node::BoundaryEvent {
@@ -976,7 +976,7 @@ impl TokenExecutor {
         prior_retry_attempts: &BTreeMap<String, u32>,
         prior_retry_backoff: &BTreeMap<String, String>,
         prior_activation_seq: u64,
-        prior_wait_activity: &BTreeMap<String, String>,
+        prior_wait_activity: &BTreeMap<String, Vec<String>>,
         fired_timer: Option<FiredTimer>,
         channel_call_failure: Option<ChannelCallFailure>,
         explicit_redrive: bool,
@@ -1196,7 +1196,9 @@ impl TokenExecutor {
                 // only the entry), so the journal records the wait the resume came through.
                 // Its NODE_LEFT names the SAME activity_instance_id the park's NODE_ENTERED
                 // carried — the wait activity completed, it was not re-activated.
-                let parked_activity = prior_wait_activity.get(&node).cloned();
+                let parked_activity = prior_wait_activity
+                    .get(&node)
+                    .and_then(|bound| bound.first().cloned());
                 let audit_sink = self.resolve_token_audit(&node, &state).left;
                 let left = TokenEvent {
                     deployment: state.deployment.clone(),
@@ -4784,16 +4786,20 @@ impl TokenExecutor {
             ));
         }
         let vars = state.ctx.borrow().variables.clone();
-        let activity_instance_id = state.wait_activity.get(node_id).cloned().ok_or_else(|| {
-            fatal_diag(
-                codes::RUNTIME_UNEXPECTED,
-                format!(
-                    "Managed <q:task> userTask '{node_id}' parked without an \
+        let activity_instance_id = state
+            .wait_activity
+            .get(node_id)
+            .and_then(|bound| bound.last().cloned())
+            .ok_or_else(|| {
+                fatal_diag(
+                    codes::RUNTIME_UNEXPECTED,
+                    format!(
+                        "Managed <q:task> userTask '{node_id}' parked without an \
                          activity_instance_id binding on instance {}",
-                    state.instance_id
-                ),
-            )
-        })?;
+                        state.instance_id
+                    ),
+                )
+            })?;
         let eval_text = |raw: &str, what: &str| -> Result<String, Signal> {
             self.eval_task_field(raw, &vars, what)
         };
@@ -5818,10 +5824,11 @@ struct ExecutionState<'p> {
     /// (and by the multi-instance iteration loop for the inner activity), `None` outside
     /// one. A node that parks under it binds the pair in `wait_activity`.
     activity_instance_id: Option<String>,
-    /// Per parked wait node, the `activity_instance_id` it parked under — seeded on resume
+    /// Per parked wait node, the `activity_instance_id`s it parked under — seeded on resume
     /// from the snapshot's `sutra.waitAct.<nodeId>` family, advanced by `park_fresh` /
-    /// `park_again`, consumed entries dropped when the wait is satisfied.
-    wait_activity: BTreeMap<String, String>,
+    /// `park_again`, consumed entries dropped when the wait is satisfied. Several entries per
+    /// node when a multi-instance inner activity parks concurrent iterations (SF04).
+    wait_activity: BTreeMap<String, Vec<String>>,
     /// Timer waits scheduled FRESH by this pass.
     timer_waits: Vec<TimerWait>,
     /// The timer boundary this resume pass is firing, consumed when the resume re-enters its
@@ -6054,8 +6061,10 @@ impl<'p> ExecutionState<'p> {
             self.fresh_waits.push(node_id.to_string());
         }
         if let Some(activity) = &self.activity_instance_id {
-            self.wait_activity
-                .insert(node_id.to_string(), activity.clone());
+            let bound = self.wait_activity.entry(node_id.to_string()).or_default();
+            if !bound.contains(activity) {
+                bound.push(activity.clone());
+            }
         }
     }
 
@@ -6066,9 +6075,10 @@ impl<'p> ExecutionState<'p> {
             self.waiting.push(node_id.to_string());
         }
         if let Some(activity) = &self.activity_instance_id {
-            self.wait_activity
-                .entry(node_id.to_string())
-                .or_insert_with(|| activity.clone());
+            let bound = self.wait_activity.entry(node_id.to_string()).or_default();
+            if !bound.contains(activity) {
+                bound.push(activity.clone());
+            }
         }
     }
 

@@ -15,8 +15,8 @@ use sutra_bpmn::BpmnModelLoader;
 use sutra_channels::{
     AliasRecord, ChannelBinding, ChannelEngine, CodecRegistry, Diagnostic, DispatchOutcome,
     DrainingSink, InboundChain, InboundMessage, InstanceBridge, InstanceClaimOutcome, Namespace,
-    OutboxEmission, SuspendedInstance, TimerWaitRecord, ValidatorRegistry, ACK_DISPOSITION_ATTR,
-    ACK_DISPOSITION_REQUEUE,
+    OutboxEmission, SuspendedInstance, TimerWaitRecord, ValidatorRegistry, WaitKey,
+    ACK_DISPOSITION_ATTR, ACK_DISPOSITION_REQUEUE,
 };
 use sutra_executor::{DeploymentId, TaskRegistry, TokenExecutor};
 
@@ -134,7 +134,7 @@ impl InstanceBridge for FakeBridge {
         _deployment: &DeploymentId,
         _instance_id: &str,
         _snapshot: &SuspendedInstance,
-        _satisfied_wait_nodes: &[String],
+        _satisfied_wait_nodes: &[WaitKey],
         _aliases: &[AliasRecord],
         _timer_waits: &[TimerWaitRecord],
         _emissions: &[OutboxEmission],

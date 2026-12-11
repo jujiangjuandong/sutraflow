@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use sutra_persistence::snapshot::InstanceSnapshot;
 use sutra_persistence::step::{
     commit_step, commit_step_with_timers_releasing, write_step_in, StepAlias, StepSubject,
-    StepWait, StepWrite,
+    StepWait, StepWrite, WaitRef,
 };
 use sutra_persistence::stores::{
     AliasStore, InstanceStore, OutboxEntry, OutboxStore, PgAliasStore, PgInstanceStore,
@@ -66,6 +66,7 @@ fn step(instance_id: Uuid) -> StepWrite {
             node_id: "waitApproval".to_owned(),
             process_id: "loan".to_owned(),
             correlation_key: None,
+            activity_instance_id: None,
         }],
         resolved_waits: vec![],
         withdrawn_call_nodes: Vec::new(),
@@ -340,8 +341,9 @@ async fn wait_to_wait_step_resolves_prior_frontier_and_writes_next() {
             node_id: "waitDisbursement".to_owned(),
             process_id: "loan".to_owned(),
             correlation_key: None,
+            activity_instance_id: None,
         }],
-        resolved_waits: vec!["waitApproval".to_owned()],
+        resolved_waits: vec![WaitRef::node("waitApproval")],
         withdrawn_call_nodes: Vec::new(),
         inbox_seen: Vec::new(),
         tasks: Vec::new(),
@@ -432,6 +434,7 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
             node_id: "Call".to_owned(),
             process_id: "loan".to_owned(),
             correlation_key: None,
+            activity_instance_id: None,
         }],
         resolved_waits: vec![],
         withdrawn_call_nodes: Vec::new(),
@@ -445,6 +448,7 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
         &pool,
         &park,
         &[StepTimerWait {
+            activity_instance_id: None,
             node_id: "Call#timeout".to_owned(),
             process_id: "loan".to_owned(),
             due_at: now,
@@ -469,7 +473,7 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
 
     // ---- the BACKOFF PARK: resolve the attempt's rows, withdraw its outbox rows ----------
     let backoff = StepWrite {
-        resolved_waits: vec!["Call".to_owned(), "Call#timeout".to_owned()],
+        resolved_waits: vec![WaitRef::node("Call"), WaitRef::node("Call#timeout")],
         withdrawn_call_nodes: vec!["Call".to_owned()],
         inbox_seen: Vec::new(),
         tasks: Vec::new(),
@@ -481,6 +485,7 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
         &pool,
         &backoff,
         &[StepTimerWait {
+            activity_instance_id: None,
             node_id: "Call".to_owned(),
             process_id: "loan".to_owned(),
             due_at: now,
@@ -516,7 +521,7 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
     let mut fresh_request = outbox_entry(instance_id, "attempt-2");
     fresh_request.node_id = Some("Call".to_owned());
     let redrive = StepWrite {
-        resolved_waits: vec!["Call".to_owned()],
+        resolved_waits: vec![WaitRef::node("Call")],
         withdrawn_call_nodes: Vec::new(),
         inbox_seen: Vec::new(),
         tasks: Vec::new(),
@@ -528,6 +533,7 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
         &pool,
         &redrive,
         &[StepTimerWait {
+            activity_instance_id: None,
             node_id: "Call#timeout".to_owned(),
             process_id: "loan".to_owned(),
             due_at: now,
@@ -571,7 +577,7 @@ async fn a_resume_step_retires_the_left_waits_key_and_a_later_iteration_revives_
     let instance_id = Uuid::new_v4();
     let aliases = PgAliasStore::new(pool.clone());
     let iteration = |key: &str, unique: bool| StepWrite {
-        resolved_waits: vec!["waitApproval".to_owned()],
+        resolved_waits: vec![WaitRef::node("waitApproval")],
         aliases: vec![StepAlias {
             alias_name: "turn".to_owned(),
             alias_value: key.to_owned(),
@@ -802,7 +808,7 @@ async fn cancel_instance_sweep_commits_with_the_terminal_step() {
 
     // The terminal step carries only the sweep.
     let mut terminal = step(instance_id);
-    terminal.resolved_waits = vec!["waitApproval".to_owned()];
+    terminal.resolved_waits = vec![WaitRef::node("waitApproval")];
     terminal.waits = vec![];
     terminal.tasks = vec![StepTaskWrite::CancelInstance {
         reason: "INSTANCE_TERMINATED".into(),

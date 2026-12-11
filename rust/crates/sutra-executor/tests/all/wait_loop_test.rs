@@ -910,7 +910,10 @@ async fn a_managed_task_user_task_parks_with_a_pending_task() {
     );
     assert_eq!(
         task.activity_instance_id,
-        wait_activity.get("Review").cloned().unwrap_or_default(),
+        wait_activity
+            .get("Review")
+            .and_then(|bound| bound.last().cloned())
+            .unwrap_or_default(),
         "task and wait share the same activity_instance_id"
     );
 }

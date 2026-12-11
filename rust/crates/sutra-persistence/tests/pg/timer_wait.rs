@@ -33,6 +33,7 @@ fn park_step(instance_id: Uuid) -> StepWrite {
             node_id: "CallOut".to_owned(),
             process_id: "call-flow".to_owned(),
             correlation_key: None,
+            activity_instance_id: None,
         }],
         resolved_waits: vec![],
         aliases: vec![],
@@ -46,6 +47,7 @@ fn park_step(instance_id: Uuid) -> StepWrite {
 
 fn timer(node_id: &str, due_at: time::OffsetDateTime) -> StepTimerWait {
     StepTimerWait {
+        activity_instance_id: None,
         node_id: node_id.to_owned(),
         process_id: "call-flow".to_owned(),
         due_at,

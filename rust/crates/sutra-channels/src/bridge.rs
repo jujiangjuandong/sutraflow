@@ -75,11 +75,12 @@ pub struct SuspendedInstance {
     /// identity existed (the resume then starts the counter at 0 — ids from the old
     /// format never carried the field, so nothing collides).
     pub activation_seq: u64,
-    /// Per parked wait node, the `activity_instance_id` it parked under
-    /// (`sutra.waitAct.<nodeId>`). Lets a resume report the SAME activity on `NODE_LEFT`
-    /// and, later, fence a late relay to the activity that actually waited. Empty for a
+    /// Per parked wait node, the `activity_instance_id`s it parked under
+    /// (`sutra.waitAct.<nodeId>` — several when a multi-instance inner activity parks
+    /// concurrent iterations at one node, SF04). Lets a resume report the SAME activity on
+    /// `NODE_LEFT` and fence a late relay to the activity that actually waited. Empty for a
     /// snapshot written before activity identity existed.
-    pub wait_activity: BTreeMap<String, String>,
+    pub wait_activity: BTreeMap<String, Vec<String>>,
     /// The migration-stable crypto anchor (`sutra.keyId`): the tenant label whose
     /// DEK the snapshot's `sutra.enc.` values are encrypted under. Empty ⇒ no encryption for this
     /// instance (no cipher configured, or nothing in `encrypt_names`). Consumed at PARK time only;
@@ -167,6 +168,34 @@ pub struct TimerWaitRecord {
     pub node_id: String,
     /// RFC 3339 due timestamp (executor-computed).
     pub due_at: String,
+}
+
+/// One wait a step resolves. `activity_instance_id` fences the resolution to a single
+/// activation of the node (SF04-B): a multi-instance iteration's task completion resolves
+/// only ITS wait row and leaves sibling iterations parked. `None` resolves every row the
+/// node carries (the pre-MI shape — correct for single-instance waits).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitKey {
+    pub node_id: String,
+    pub activity_instance_id: Option<String>,
+}
+
+impl WaitKey {
+    /// A node-level resolution (all activity instances of `node_id`).
+    pub fn node(node_id: impl Into<String>) -> Self {
+        Self {
+            node_id: node_id.into(),
+            activity_instance_id: None,
+        }
+    }
+
+    /// An activity-fenced resolution (one activation of `node_id`).
+    pub fn activity(node_id: impl Into<String>, activity_instance_id: impl Into<String>) -> Self {
+        Self {
+            node_id: node_id.into(),
+            activity_instance_id: Some(activity_instance_id.into()),
+        }
+    }
 }
 
 /// One destination-bearing emission (`<q:send>` / `<q:reply destination=…>`) a step
@@ -419,7 +448,7 @@ pub trait InstanceBridge {
     }
 
     /// Re-park step (wait→wait): overwrite the snapshot with the new frontier, resolve
-    /// every satisfied wait node (the relayed/fired node plus any timer rows it cancels),
+    /// every satisfied wait (the relayed/fired node plus any timer rows it cancels),
     /// record the new wait/timer/alias rows, enqueue the step's emissions — one
     /// transaction.
     #[allow(clippy::too_many_arguments)]
@@ -428,7 +457,7 @@ pub trait InstanceBridge {
         deployment: &DeploymentId,
         instance_id: &str,
         snapshot: &SuspendedInstance,
-        satisfied_wait_nodes: &[String],
+        satisfied_waits: &[WaitKey],
         aliases: &[AliasRecord],
         timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
@@ -452,7 +481,7 @@ pub trait InstanceBridge {
         expected_version: Option<i32>,
         actor: Option<&str>,
         snapshot: &SuspendedInstance,
-        satisfied_wait_nodes: &[String],
+        satisfied_waits: &[WaitKey],
         aliases: &[AliasRecord],
         timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
@@ -464,7 +493,7 @@ pub trait InstanceBridge {
             expected_version,
             actor,
             snapshot,
-            satisfied_wait_nodes,
+            satisfied_waits,
             aliases,
             timer_waits,
             emissions,
@@ -519,7 +548,7 @@ pub trait InstanceBridge {
         deployment: &DeploymentId,
         instance_id: &str,
         snapshot: &SuspendedInstance,
-        satisfied_wait_nodes: &[String],
+        satisfied_waits: &[WaitKey],
         aliases: &[AliasRecord],
         timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
@@ -530,7 +559,7 @@ pub trait InstanceBridge {
             deployment,
             instance_id,
             snapshot,
-            satisfied_wait_nodes,
+            satisfied_waits,
             aliases,
             timer_waits,
             emissions,

@@ -14,7 +14,7 @@ use sutra_bpmn::BpmnModelLoader;
 use sutra_channels::{
     AliasRecord, ChannelBinding, ChannelEngine, CodecRegistry, Diagnostic, DispatchOutcome,
     DrainingSink, InboundChain, InboundMessage, InstanceBridge, Namespace, OutboxEmission,
-    SuspendedInstance, TimerWaitRecord, ValidatorRegistry,
+    SuspendedInstance, TimerWaitRecord, ValidatorRegistry, WaitKey,
 };
 use sutra_executor::{
     DeploymentId, OutboundChannelRegistry, ResolvedOutboundChannel, TaskRegistry, TokenExecutor,
@@ -330,7 +330,7 @@ impl InstanceBridge for LoopBridge {
         deployment: &DeploymentId,
         instance_id: &str,
         snapshot: &SuspendedInstance,
-        satisfied_wait_nodes: &[String],
+        satisfied_wait_nodes: &[WaitKey],
         aliases: &[AliasRecord],
         timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
@@ -353,7 +353,7 @@ impl InstanceBridge for LoopBridge {
         _deployment: &DeploymentId,
         _instance_id: &str,
         snapshot: &SuspendedInstance,
-        satisfied_wait_nodes: &[String],
+        satisfied_wait_nodes: &[WaitKey],
         aliases: &[AliasRecord],
         timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
@@ -371,7 +371,12 @@ impl InstanceBridge for LoopBridge {
             }
             store.snapshot = Some(snapshot.clone());
             store.emissions.extend(emissions.iter().cloned());
-            store.resolved.push(satisfied_wait_nodes.to_vec());
+            store.resolved.push(
+                satisfied_wait_nodes
+                    .iter()
+                    .map(|w| w.node_id.clone())
+                    .collect(),
+            );
         }
         self.record(aliases);
         Ok(())

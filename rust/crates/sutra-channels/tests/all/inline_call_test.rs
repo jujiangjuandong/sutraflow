@@ -25,7 +25,7 @@ use sutra_channels::{
     InboundChain, InboundMessage, InlineCaller, InlineCallerRegistry, InlineFailure,
     InlineResponse, InstanceBridge, InstanceClaimOutcome, Namespace, OutboundMessage,
     OutboxEmission, ScheduledStartFire, ScheduledStartOutcome, SuspendedInstance, TimerWaitRecord,
-    ValidatorRegistry,
+    ValidatorRegistry, WaitKey,
 };
 use sutra_executor::{
     DeploymentId, OutboundChannelRegistry, ResolvedOutboundChannel, TaskRegistry, TokenExecutor,
@@ -422,7 +422,7 @@ struct Observed {
     /// The one stored instance (relay/timer tests); every lookup and claim answers for it.
     stored: Option<SuspendedInstance>,
     /// Each `commit_repark`: the new snapshot and the waits it resolved.
-    reparks: Vec<(SuspendedInstance, Vec<String>)>,
+    reparks: Vec<(SuspendedInstance, Vec<WaitKey>)>,
     /// In-flight marker writes, apart from `trace`: `begin <keys>` / `end`.
     markers: Vec<String>,
     /// What every dedup check answers, in place of the in-memory store.
@@ -582,7 +582,7 @@ impl InstanceBridge for RecordingBridge {
         _deployment: &DeploymentId,
         _instance_id: &str,
         snapshot: &SuspendedInstance,
-        satisfied_wait_nodes: &[String],
+        satisfied_wait_nodes: &[WaitKey],
         _aliases: &[AliasRecord],
         _timer_waits: &[TimerWaitRecord],
         _emissions: &[OutboxEmission],
@@ -1552,7 +1552,7 @@ async fn a_relay_turn_that_reaches_the_next_wait_re_parks_once() {
         "the answer is parked"
     );
     assert!(
-        satisfied.contains(&"U".to_string()),
+        satisfied.contains(&WaitKey::node("U")),
         "the relayed wait is resolved: {satisfied:?}"
     );
 }
@@ -2152,7 +2152,7 @@ async fn a_turn_loop_with_a_sync_call_parks_the_next_turn_as_a_new_wait() {
         let (snapshot, resolved) = observed.reparks.last().expect("the turn re-parked");
         assert_eq!(snapshot.waiting_nodes, vec!["U".to_string()]);
         assert!(
-            resolved.contains(&"U".to_string()),
+            resolved.contains(&WaitKey::node("U")),
             "the answered turn's wait row is resolved and the next turn's recorded fresh: \
              {resolved:?}"
         );

@@ -23,7 +23,7 @@ use sutra_channels::{
     AliasRecord, ChannelBinding, ChannelEngine, CodecRegistry, DeferredAckListener,
     DeferredAckRegistry, DeferredDispatch, DeferredSettle, Diagnostic, DispatchOutcome,
     DrainingSink, InboundChain, InboundMessage, InstanceBridge, Namespace, OutboxEmission,
-    SuspendedInstance, TimerWaitRecord, ValidatorRegistry,
+    SuspendedInstance, TimerWaitRecord, ValidatorRegistry, WaitKey,
 };
 use sutra_executor::{DeploymentId, TaskError, TaskRegistry, TokenExecutor};
 
@@ -174,7 +174,7 @@ impl InstanceBridge for ParkingBridge {
         _deployment: &DeploymentId,
         _instance_id: &str,
         _snapshot: &SuspendedInstance,
-        _satisfied_wait_nodes: &[String],
+        _satisfied_wait_nodes: &[WaitKey],
         _aliases: &[AliasRecord],
         _timer_waits: &[TimerWaitRecord],
         _emissions: &[OutboxEmission],
@@ -498,7 +498,7 @@ impl InstanceBridge for TerminalDuringParkBridge {
         deployment: &DeploymentId,
         instance_id: &str,
         snapshot: &SuspendedInstance,
-        satisfied_wait_nodes: &[String],
+        satisfied_wait_nodes: &[WaitKey],
         aliases: &[AliasRecord],
         timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
@@ -589,7 +589,7 @@ impl InstanceBridge for FailingParkBridge {
         _deployment: &DeploymentId,
         _instance_id: &str,
         _snapshot: &SuspendedInstance,
-        _satisfied_wait_nodes: &[String],
+        _satisfied_wait_nodes: &[WaitKey],
         _aliases: &[AliasRecord],
         _timer_waits: &[TimerWaitRecord],
         _emissions: &[OutboxEmission],

@@ -31,10 +31,48 @@ use crate::{DeploymentId, PersistenceError, Result};
 pub struct StepWait {
     /// The wait node the token parks at.
     pub node_id: String,
+    /// The `activity_instance_id` the wait parked under (V806) — `None` writes the ''
+    /// unscoped sentinel, matching a snapshot with no `sutra.waitAct` binding. A
+    /// multi-instance inner activity produces one `StepWait` per parked iteration at the
+    /// same `node_id`, distinguished by this field.
+    pub activity_instance_id: Option<String>,
     /// Archive-local process id (denormalised for the admin listing).
     pub process_id: String,
     /// Reserved-but-nullable correlation key.
     pub correlation_key: Option<String>,
+}
+
+/// One wait a step satisfied — the (node, optional activity) pair a resume consumed.
+///
+/// `activity_instance_id: None` resolves EVERY wait row of the node (the pre-SF04 semantic —
+/// channel relays, timer fires, and terminal sweeps all resolve node-level). `Some` resolves
+/// only that activation's row (plus the '' unscoped row, which can only ever be the same
+/// logical wait seen through the pre-V806 key) — what a managed-task completion of ONE
+/// multi-instance iteration needs, so sibling iterations keep their WAITING rows (SF04).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitRef {
+    /// The wait node.
+    pub node_id: String,
+    /// The parked activation to resolve; `None` = every row of the node.
+    pub activity_instance_id: Option<String>,
+}
+
+impl WaitRef {
+    /// A node-level resolve — every wait row of `node_id`.
+    pub fn node(node_id: impl Into<String>) -> Self {
+        Self {
+            node_id: node_id.into(),
+            activity_instance_id: None,
+        }
+    }
+
+    /// An activity-scoped resolve — only `node_id`'s row parked under `aii`.
+    pub fn activity(node_id: impl Into<String>, activity_instance_id: impl Into<String>) -> Self {
+        Self {
+            node_id: node_id.into(),
+            activity_instance_id: Some(activity_instance_id.into()),
+        }
+    }
 }
 
 /// One alias row to record at the quiescent point (instance-start aliases).
@@ -103,8 +141,9 @@ pub struct StepWrite {
     pub snapshot: Vec<u8>,
     /// Wait frontier reached by this step (empty when the step ran to a terminal point).
     pub waits: Vec<StepWait>,
-    /// Wait nodes this step satisfied (resolved on the way through, e.g. a relay resume).
-    pub resolved_waits: Vec<String>,
+    /// Waits this step satisfied (resolved on the way through, e.g. a relay resume).
+    /// Node-level or activity-scoped — see [`WaitRef`].
+    pub resolved_waits: Vec<WaitRef>,
     /// Aliases recorded by this step.
     pub aliases: Vec<StepAlias>,
     /// GDPR blind-index rows for this step's `@subjectKey` variables, written atomically with
@@ -182,17 +221,41 @@ pub async fn write_step_in(
         Some(step.instance_id),
     )
     .await?;
-    for node_id in &step.resolved_waits {
-        sqlx::query(
-            "UPDATE waiting_event SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP \
-             WHERE deployment_id = $1 AND instance_id = $2 AND node_id = $3 AND status = 'WAITING'",
-        )
-        .bind(step.deployment.as_str())
-        .bind(step.instance_id)
-        .bind(node_id)
-        .execute(&mut *conn)
-        .await
-        .map_err(PersistenceError::db("step resolve wait"))?;
+    for wait_ref in &step.resolved_waits {
+        match &wait_ref.activity_instance_id {
+            // Node-level: every row of the node — all multi-instance iterations and the
+            // '' unscoped row alike (the pre-V806 semantic every non-task resolver keeps).
+            None => {
+                sqlx::query(
+                    "UPDATE waiting_event SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP \
+                     WHERE deployment_id = $1 AND instance_id = $2 AND node_id = $3 \
+                       AND status = 'WAITING'",
+                )
+                .bind(step.deployment.as_str())
+                .bind(step.instance_id)
+                .bind(&wait_ref.node_id)
+                .execute(&mut *conn)
+                .await
+                .map_err(PersistenceError::db("step resolve wait"))?;
+            }
+            // Activity-scoped: this activation's row plus the '' unscoped row (the same
+            // logical wait under the pre-V806 key). Sibling iterations' rows stay WAITING.
+            Some(aii) => {
+                sqlx::query(
+                    "UPDATE waiting_event SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP \
+                     WHERE deployment_id = $1 AND instance_id = $2 AND node_id = $3 \
+                       AND (activity_instance_id = $4 OR activity_instance_id = '') \
+                       AND status = 'WAITING'",
+                )
+                .bind(step.deployment.as_str())
+                .bind(step.instance_id)
+                .bind(&wait_ref.node_id)
+                .bind(aii)
+                .execute(&mut *conn)
+                .await
+                .map_err(PersistenceError::db("step resolve wait"))?;
+            }
+        }
     }
 
     // The channel-call retry WITHDRAWAL: a backoff-parked node's dead attempt loses its
@@ -215,12 +278,23 @@ pub async fn write_step_in(
     .await?;
 
     for wait in &step.waits {
-        // A node this same step RESOLVED and re-parks is a NEW incarnation of the wait (the
-        // channel-call `<q:retry>` re-drive resolving its backoff TIMER row into a fresh
-        // response MESSAGE wait): reset the timer columns, or the dead backoff's
-        // already-elapsed due-at would ride the new row as a phantom fire. Every other wait
-        // keeps the plain upsert, which deliberately preserves a pending timer's due-at.
-        let fresh = step.resolved_waits.iter().any(|n| n == &wait.node_id);
+        // A node this same step RESOLVED and re-parks under the SAME (node, activity) key is
+        // a NEW incarnation of the wait (the channel-call `<q:retry>` re-drive resolving its
+        // backoff TIMER row into a fresh response MESSAGE wait): reset the timer columns, or
+        // the dead backoff's already-elapsed due-at would ride the new row as a phantom
+        // fire. The V806 PK makes a re-park under a DIFFERENT activity id a different row
+        // entirely, so only an exact (node, aii) match — or a node-level resolve covering
+        // the '' row — counts as fresh. Every other wait keeps the plain upsert, which
+        // deliberately preserves a pending timer's due-at.
+        let wait_aii = wait.activity_instance_id.as_deref().unwrap_or("");
+        let fresh = step.resolved_waits.iter().any(|r| {
+            r.node_id == wait.node_id
+                && r.activity_instance_id.as_deref().is_none_or(|aii| {
+                    // The scoped resolve also retires the '' row, so an unscoped re-park
+                    // of the same node is a fresh incarnation of THAT row too.
+                    aii == wait_aii || wait_aii.is_empty()
+                })
+        });
         if fresh {
             PgWaitStateStore::record_waiting_fresh_in(
                 conn,
@@ -228,6 +302,7 @@ pub async fn write_step_in(
                 step.instance_id,
                 &wait.process_id,
                 &wait.node_id,
+                wait_aii,
                 wait.correlation_key.as_deref(),
             )
             .await?;
@@ -238,6 +313,7 @@ pub async fn write_step_in(
                 step.instance_id,
                 &wait.process_id,
                 &wait.node_id,
+                wait_aii,
                 wait.correlation_key.as_deref(),
             )
             .await?;
@@ -393,6 +469,11 @@ pub async fn record_inbox_seen_in(
 pub struct StepTimerWait {
     /// The timer node (timer catch event / timer boundary / `#timeout` synthetic).
     pub node_id: String,
+    /// The `activity_instance_id` the wait parked under — must equal the node's
+    /// `sutra.waitAct` binding so the TIMER upsert lands on the SAME primary-key row the
+    /// MESSAGE record wrote (an intermediate timer catch is both). `None` writes the ''
+    /// unscoped sentinel (boundary events and `<q:timeout>` synthetics own no token wait).
+    pub activity_instance_id: Option<String>,
     /// Archive-local process id (denormalised, same as the MESSAGE rows).
     pub process_id: String,
     /// When the timer becomes claimable.
@@ -540,6 +621,7 @@ pub async fn write_step_with_timers_in(
             step.instance_id,
             &timer.process_id,
             &timer.node_id,
+            timer.activity_instance_id.as_deref().unwrap_or(""),
             timer.due_at,
         )
         .await?;
@@ -740,6 +822,7 @@ pub async fn commit_instance_migration(
     type WaitRowColumns = (
         String,
         String,
+        String,
         Option<String>,
         String,
         time::OffsetDateTime,
@@ -748,25 +831,27 @@ pub async fn commit_instance_migration(
         Option<time::OffsetDateTime>,
     );
     let waits: Vec<WaitRowColumns> = sqlx::query_as(
-        "SELECT node_id, process_id, correlation_key, status, created_at, resolved_at, kind, \
-         timer_due_at FROM waiting_event WHERE deployment_id = $1 AND instance_id = $2 FOR UPDATE",
+        "SELECT node_id, activity_instance_id, process_id, correlation_key, status, created_at, \
+         resolved_at, kind, timer_due_at FROM waiting_event \
+         WHERE deployment_id = $1 AND instance_id = $2 FOR UPDATE",
     )
     .bind(migration.from.as_str())
     .bind(migration.instance_id)
     .fetch_all(&mut *tx)
     .await
     .map_err(PersistenceError::db("migration read wait rows"))?;
-    // The wait table is keyed (deployment, instance, node): a mapping that folds two parked nodes
-    // onto one target id would silently lose a park. Caught here rather than as a raw key
-    // violation so the refusal names the collision.
-    let mut mapped_wait_nodes: std::collections::BTreeSet<String> =
+    // The wait table is keyed (deployment, instance, node, activity_instance_id — V806): a
+    // mapping that folds two parked (node, activity) pairs onto one target key would silently
+    // lose a park. Caught here rather than as a raw key violation so the refusal names the
+    // collision.
+    let mut mapped_wait_nodes: std::collections::BTreeSet<(String, String)> =
         std::collections::BTreeSet::new();
     for w in &waits {
-        let mapped = map_node(&w.0);
+        let mapped = (map_node(&w.0), w.1.clone());
         if !mapped_wait_nodes.insert(mapped.clone()) {
             return Err(PersistenceError::InvalidArgument(format!(
-                "the node mapping folds more than one parked wait node onto target node \
-                 '{mapped}' — a wait point would be lost"
+                "the node mapping folds more than one parked wait row onto target \
+                 {mapped:?} — a wait point would be lost"
             )));
         }
     }
@@ -836,9 +921,18 @@ pub async fn commit_instance_migration(
         .rearm_parks
         .as_ref()
         .filter(|frontier| !frontier.is_empty())
-        .and_then(|_| waits.iter().filter_map(|w| w.5).max());
-    for (node_id, process_id, correlation_key, status, created_at, resolved_at, kind, due_at) in
-        &waits
+        .and_then(|_| waits.iter().filter_map(|w| w.6).max());
+    for (
+        node_id,
+        activity_instance_id,
+        process_id,
+        correlation_key,
+        status,
+        created_at,
+        resolved_at,
+        kind,
+        due_at,
+    ) in &waits
     {
         let mapped_node = map_node(node_id);
         let rearm = migration
@@ -855,13 +949,15 @@ pub async fn commit_instance_migration(
             (status.as_str(), *resolved_at)
         };
         sqlx::query(
-            "INSERT INTO waiting_event (deployment_id, instance_id, node_id, process_id, \
-             correlation_key, status, created_at, resolved_at, kind, timer_due_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            "INSERT INTO waiting_event (deployment_id, instance_id, node_id, \
+             activity_instance_id, process_id, correlation_key, status, created_at, \
+             resolved_at, kind, timer_due_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(migration.to.as_str())
         .bind(migration.instance_id)
         .bind(&mapped_node)
+        .bind(activity_instance_id)
         .bind(migration.process_id.as_deref().unwrap_or(process_id))
         .bind(correlation_key)
         .bind(status)

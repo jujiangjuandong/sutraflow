@@ -8,7 +8,7 @@ use sutra_persistence::mysql::stores::{
     MySqlAliasStore, MySqlInstanceStore, MySqlOutboxStore, MySqlWaitStateStore,
 };
 use sutra_persistence::snapshot::InstanceSnapshot;
-use sutra_persistence::step::{StepAlias, StepWait, StepWrite};
+use sutra_persistence::step::{StepAlias, StepWait, StepWrite, WaitRef};
 use sutra_persistence::stores::{
     AliasStore, InstanceStore, OutboxEntry, OutboxStore, ReplyMode, WaitStateStore, WaitingFilter,
 };
@@ -64,6 +64,7 @@ fn step(instance_id: Uuid) -> StepWrite {
             node_id: "waitApproval".to_owned(),
             process_id: "loan".to_owned(),
             correlation_key: None,
+            activity_instance_id: None,
         }],
         resolved_waits: vec![],
         withdrawn_call_nodes: Vec::new(),
@@ -239,8 +240,9 @@ async fn wait_to_wait_step_resolves_prior_frontier_and_writes_next() {
             node_id: "waitDisbursement".to_owned(),
             process_id: "loan".to_owned(),
             correlation_key: None,
+            activity_instance_id: None,
         }],
-        resolved_waits: vec!["waitApproval".to_owned()],
+        resolved_waits: vec![WaitRef::node("waitApproval")],
         withdrawn_call_nodes: Vec::new(),
         inbox_seen: Vec::new(),
         tasks: Vec::new(),

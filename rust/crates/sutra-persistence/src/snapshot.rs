@@ -213,9 +213,11 @@ pub struct InstanceSnapshot {
     /// `activity_instance_id`s (`<instance_id>:<seq>`) this instance has minted. `0` on a
     /// snapshot written before activity identity existed.
     activation_seq: u64,
-    /// Per parked wait node, the `activity_instance_id` it parked under
-    /// (`sutra.waitAct.<nodeId>`).
-    wait_activity: BTreeMap<String, String>,
+    /// Per parked wait node, the `activity_instance_id`s it parked under
+    /// (`sutra.waitAct.<nodeId>`, comma-joined when a multi-instance inner activity parks
+    /// several iterations at the same node — SF04). Lets a resume name the SAME activity on
+    /// `NODE_LEFT` and, later, fence a late relay to the activity that actually waited.
+    wait_activity: BTreeMap<String, Vec<String>>,
 }
 
 /// Routing keys peeked from persisted bytes without resuming (mirrors
@@ -445,12 +447,22 @@ impl InstanceSnapshot {
     }
 
     /// Sets the per-wait-node `activity_instance_id` bindings (`sutra.waitAct.<nodeId>`).
-    /// Empty bindings are dropped — a wait with no recorded activity emits no key.
+    /// A node parked by several multi-instance iterations carries one comma-joined entry per
+    /// activity; empty bindings are dropped — a wait with no recorded activity emits no key.
     #[must_use]
-    pub fn with_wait_activity(mut self, wait_activity: BTreeMap<String, String>) -> Self {
+    pub fn with_wait_activity(mut self, wait_activity: BTreeMap<String, Vec<String>>) -> Self {
         self.wait_activity = wait_activity
             .into_iter()
-            .filter(|(_, activity)| !activity.trim().is_empty())
+            .map(|(node, activities)| {
+                (
+                    node,
+                    activities
+                        .into_iter()
+                        .filter(|a| !a.trim().is_empty())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .filter(|(_, activities)| !activities.is_empty())
             .collect();
         self
     }
@@ -555,9 +567,18 @@ impl InstanceSnapshot {
                 }
             } else if let Some(node_id) = key.strip_prefix(K_WAIT_ACT_PREFIX) {
                 // A blank binding reads as "no recorded activity" — the wait still resumes,
-                // it just cannot name its original activation on NODE_LEFT.
-                if !value.trim().is_empty() {
-                    wait_activity.insert(node_id.to_owned(), value.trim().to_owned());
+                // it just cannot name its original activation on NODE_LEFT. A comma-joined
+                // value is a multi-instance node's several parked iterations (SF04): each
+                // `<instance_id>:<seq>` activity id contains no comma, so the split is
+                // unambiguous, and a pre-SF04 single-id value decodes as a one-element list.
+                let activities: Vec<String> = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|a| !a.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                if !activities.is_empty() {
+                    wait_activity.insert(node_id.to_owned(), activities);
                 }
             }
         }
@@ -642,8 +663,18 @@ impl InstanceSnapshot {
         let wait_activities: Vec<(String, String)> = self
             .wait_activity
             .iter()
-            .filter(|(_, activity)| !activity.trim().is_empty())
-            .map(|(node, activity)| (format!("{K_WAIT_ACT_PREFIX}{node}"), activity.clone()))
+            .map(|(node, activities)| {
+                (
+                    format!("{K_WAIT_ACT_PREFIX}{node}"),
+                    activities
+                        .iter()
+                        .filter(|a| !a.trim().is_empty())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(","),
+                )
+            })
+            .filter(|(_, joined)| !joined.is_empty())
             .collect();
 
         // The generation is decided BEFORE any value is rendered: it selects the value encoding,
@@ -1131,9 +1162,11 @@ impl InstanceSnapshot {
         self.activation_seq
     }
 
-    /// Per parked wait node, the `activity_instance_id` it parked under
-    /// (`sutra.waitAct.<nodeId>`). See [`with_wait_activity`](Self::with_wait_activity).
-    pub fn wait_activity(&self) -> &BTreeMap<String, String> {
+    /// Per parked wait node, the `activity_instance_id`s it parked under
+    /// (`sutra.waitAct.<nodeId>` — several entries when a multi-instance inner activity
+    /// parks concurrent iterations at one node). See
+    /// [`with_wait_activity`](Self::with_wait_activity).
+    pub fn wait_activity(&self) -> &BTreeMap<String, Vec<String>> {
         &self.wait_activity
     }
 

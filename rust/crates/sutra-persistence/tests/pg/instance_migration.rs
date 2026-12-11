@@ -68,6 +68,7 @@ async fn parked(pool: &sqlx::PgPool, instance: Uuid) {
         instance,
         "loan",
         "waitApproval#timeout",
+        "",
         now_micros() + time::Duration::hours(1),
     )
     .await

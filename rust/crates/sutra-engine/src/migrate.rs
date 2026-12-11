@@ -1711,6 +1711,7 @@ mod tests {
     ) -> sutra_persistence::stores::InstanceWait {
         sutra_persistence::stores::InstanceWait {
             node_id: node_id.to_owned(),
+            activity_instance_id: String::new(),
             process_id: "p1".to_owned(),
             kind: kind.to_owned(),
             status: status.to_owned(),
