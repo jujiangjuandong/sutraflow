@@ -706,7 +706,22 @@ impl BpmnModelLoader {
                     activity_ids.insert(brt_id);
                 }
                 "userTask" => {
-                    reject_loop_characteristics(fe, "userTask", id)?;
+                    // SF04-B: a multi-instance userTask IS supported — each iteration parks
+                    // its own managed <q:task> under its own activity_instance_id and a
+                    // task completion resolves only that iteration's wait. A STANDARD loop
+                    // still has no wait frontier of its own, so it stays refused.
+                    if fe
+                        .child_ns(BPMN_NS, "standardLoopCharacteristics")
+                        .is_some()
+                    {
+                        return Err(err(
+                            codes::CONFIG_BPMN_UNSUPPORTED_ELEMENT,
+                            format!(
+                                "<bpmn:userTask> '{}' in process '{id}' declares                                  <bpmn:standardLoopCharacteristics>; looped userTask is                                  not supported",
+                                fe.attr_or_empty("id")
+                            ),
+                        ));
+                    }
                     let ut_id = required(fe.attr_or_empty("id"), "userTask", "id")?;
                     let channels = scan
                         .channels_by_event_id
@@ -743,12 +758,15 @@ impl BpmnModelLoader {
                             ));
                         }
                     }
-                    nodes.push(Node::UserTask {
-                        id: ut_id.clone(),
-                        name: non_blank(fe.attr_or_empty("name")),
-                        channels,
-                        task,
-                    });
+                    nodes.push(wrap_maybe_loop(
+                        fe,
+                        Node::UserTask {
+                            id: ut_id.clone(),
+                            name: non_blank(fe.attr_or_empty("name")),
+                            channels,
+                            task,
+                        },
+                    )?);
                     activity_ids.insert(ut_id);
                 }
                 "exclusiveGateway" => nodes.push(Node::ExclusiveGateway {
@@ -1868,6 +1886,24 @@ fn wrap_maybe_loop(activity: &XmlElement, inner: Node) -> Result<Node, SutraErro
                 inner.id()
             ),
         ));
+    }
+    // SF04-B: a multi-instance userTask completes ONLY through the managed-task API —
+    // each iteration's completion is fenced to its own activity_instance_id. A channel-
+    // driven (`<q:source>`) or unbound userTask would park N iterations no relay can
+    // ever scope to one iteration, so it is refused at load rather than left waiting
+    // forever.
+    if let Node::UserTask { task, channels, .. } = &inner {
+        if task.is_none() || !channels.is_empty() {
+            return Err(err(
+                codes::CONFIG_BPMN_UNSUPPORTED_ELEMENT,
+                format!(
+                    "MultiInstance userTask '{}' requires a <q:task> managed-task binding \
+                     and no <q:source> channels — per-iteration completion is only \
+                     addressable through the task API (SF04-B).",
+                    inner.id()
+                ),
+            ));
+        }
     }
     let id = inner.id().to_string();
     let name = node_name(&inner);

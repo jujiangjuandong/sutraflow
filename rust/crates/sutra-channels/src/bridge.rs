@@ -81,6 +81,10 @@ pub struct SuspendedInstance {
     /// `NODE_LEFT` and fence a late relay to the activity that actually waited. Empty for a
     /// snapshot written before activity identity existed.
     pub wait_activity: BTreeMap<String, Vec<String>>,
+    /// Open multi-instance records (`sutra.mi.<nodeId>` JSON, SF04-B): per-iteration
+    /// activity identity, scoped vars and completion accounting for every MI activity
+    /// still in flight. Empty when no MI is open.
+    pub mi_records: BTreeMap<String, sutra_executor::MiRecord>,
     /// The migration-stable crypto anchor (`sutra.keyId`): the tenant label whose
     /// DEK the snapshot's `sutra.enc.` values are encrypted under. Empty ⇒ no encryption for this
     /// instance (no cipher configured, or nothing in `encrypt_names`). Consumed at PARK time only;

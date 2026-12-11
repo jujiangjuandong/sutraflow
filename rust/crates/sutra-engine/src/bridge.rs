@@ -525,7 +525,23 @@ impl PersistenceBridge {
         .with_retry_attempts(snapshot.retry_attempts.clone())
         .with_retry_backoff(snapshot.retry_backoff.clone())
         .with_activation_seq(snapshot.activation_seq)
-        .with_wait_activity(snapshot.wait_activity.clone());
+        .with_wait_activity(snapshot.wait_activity.clone())
+        .with_mi_records(
+            snapshot
+                .mi_records
+                .iter()
+                .map(|(node, record)| {
+                    serde_json::to_string(record)
+                        .map(|json| (node.clone(), json))
+                        .map_err(|e| {
+                            Diagnostic::error(
+                                channel_codes::RUNTIME_UNEXPECTED,
+                                format!("mi record for node '{node}' does not serialize: {e}"),
+                            )
+                        })
+                })
+                .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?,
+        );
 
         match &self.key_provider {
             Some(provider) if !snapshot.encrypt_names.is_empty() && !snapshot.key_id.is_empty() => {
@@ -1301,6 +1317,20 @@ impl InstanceBridge for PersistenceBridge {
             audit_seq: decoded.audit_seq(),
             activation_seq: decoded.activation_seq(),
             wait_activity: decoded.wait_activity().clone(),
+            mi_records: decoded
+                .mi_records()
+                .iter()
+                .map(|(node, json)| {
+                    serde_json::from_str::<sutra_executor::MiRecord>(json)
+                        .map(|record| (node.clone(), record))
+                        .map_err(|e| {
+                            Diagnostic::error(
+                                channel_codes::RUNTIME_UNEXPECTED,
+                                format!("mi record for node '{node}' does not decode: {e}"),
+                            )
+                        })
+                })
+                .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?,
             key_id,
             // Recomputed fresh at each re-park (persisted_variables) — not needed on load.
             encrypt_names: Vec::new(),

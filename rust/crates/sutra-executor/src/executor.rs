@@ -23,7 +23,7 @@ use async_recursion::async_recursion;
 
 use sutra_bpmn::model::{
     BoundaryKind, DataMapping, Node, ParamBinding, ProcessDefinition, SequenceFlow, StoreWrite,
-    ThrowKind,
+    TaskBinding, ThrowKind,
 };
 use sutra_bpmn::qbindings::{NodeBindings, OnNoMatch, ReplyBinding, ReplyMode, SendBinding};
 use sutra_bpmn::SutraError;
@@ -100,6 +100,44 @@ pub struct TimerWait {
     pub node_id: String,
     /// RFC 3339 due timestamp (computed from the ISO-8601 duration at park time).
     pub due_at: String,
+}
+
+/// One multi-instance iteration's durable runtime record (SF04-B,
+/// `docs/SF04-MULTI-INSTANCE-ADR.md`). Persisted inside the instance snapshot under the
+/// `sutra.mi.<nodeId>` key family so a parked MI resumes with its per-iteration identity,
+/// scoped variables and completion accounting intact — never re-derived.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MiIteration {
+    /// 0-based iteration index — the BPMN `loopCounter` value.
+    pub index: usize,
+    /// The activation this iteration runs under (`<instance_id>:<seq>`), minted when the
+    /// iteration first runs. Empty until then (a sequential iteration not yet started
+    /// holds no identity — Flowable allocates executions lazily the same way).
+    pub activity_instance_id: String,
+    /// The scoped variables injected for this iteration (`loopCounter`, the element
+    /// variable), as canonical FEEL literal strings — restored through the value
+    /// evaluator on resume, exactly like the snapshot's own variable codec degrades.
+    pub vars: BTreeMap<String, String>,
+    /// The iteration is finished — ran to completion OR was cancelled by an early
+    /// `completionCondition` exit (`completed` tells them apart).
+    pub done: bool,
+    /// The inner activity ran to completion (not cancelled).
+    pub completed: bool,
+}
+
+/// The durable state of one OPEN multi-instance activity (SF04-B): which iterations
+/// exist, which are done, and each iteration's identity + scoped vars. Keyed by the MI
+/// node id in [`ExecutionState::mi_records`]; removed when the MI completes.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MiRecord {
+    /// BPMN `isSequential` — at most one iteration active at a time.
+    pub sequential: bool,
+    /// Resolved iteration count (cardinality or collection length).
+    pub total: usize,
+    /// Iterations that ran to completion — excludes `completionCondition`-cancelled ones
+    /// (the BPMN `nrOfCompletedInstances` value at completion).
+    pub completed: usize,
+    pub iterations: Vec<MiIteration>,
 }
 
 /// Outcome of a stateful execution pass ([`TokenExecutor::execute_stateful_from`] /
@@ -186,6 +224,11 @@ pub enum StatefulExecResult {
         /// park step turns each into a `human_task` row in the same commit as the snapshot —
         /// an in-memory hand-off only, never persisted here (the row is the authority).
         pending_tasks: Vec<PendingTask>,
+        /// Open multi-instance activities at this quiescent point, keyed by node id
+        /// (`sutra.mi.<nodeId>` in the snapshot — SF04-B). AUTHORITATIVE like
+        /// `wait_activity`: a record absent here is a completed MI whose iterations all
+        /// finished (or were cancelled by `completionCondition`).
+        mi_records: BTreeMap<String, MiRecord>,
     },
 }
 
@@ -656,6 +699,8 @@ impl TokenExecutor {
         prior_retry_backoff: &BTreeMap<String, String>,
         prior_activation_seq: u64,
         prior_wait_activity: &BTreeMap<String, Vec<String>>,
+        prior_mi_records: &BTreeMap<String, MiRecord>,
+        satisfied_activity_instance_id: Option<&str>,
     ) -> Result<StatefulExecResult, ExecError> {
         self.resume_inner(
             process,
@@ -673,6 +718,8 @@ impl TokenExecutor {
             prior_retry_backoff,
             prior_activation_seq,
             prior_wait_activity,
+            prior_mi_records,
+            satisfied_activity_instance_id,
             None,
             None,
             false,
@@ -710,6 +757,7 @@ impl TokenExecutor {
         prior_retry_backoff: &BTreeMap<String, String>,
         prior_activation_seq: u64,
         prior_wait_activity: &BTreeMap<String, Vec<String>>,
+        prior_mi_records: &BTreeMap<String, MiRecord>,
     ) -> Result<StatefulExecResult, ExecError> {
         self.resume_inner(
             process,
@@ -727,6 +775,8 @@ impl TokenExecutor {
             prior_retry_backoff,
             prior_activation_seq,
             prior_wait_activity,
+            prior_mi_records,
+            None,
             None,
             None,
             true,
@@ -796,6 +846,7 @@ impl TokenExecutor {
         prior_retry_backoff: &BTreeMap<String, String>,
         prior_activation_seq: u64,
         prior_wait_activity: &BTreeMap<String, Vec<String>>,
+        prior_mi_records: &BTreeMap<String, MiRecord>,
     ) -> Result<StatefulExecResult, ExecError> {
         self.resume_inner(
             process,
@@ -813,6 +864,8 @@ impl TokenExecutor {
             prior_retry_backoff,
             prior_activation_seq,
             prior_wait_activity,
+            prior_mi_records,
+            None,
             None,
             Some(ChannelCallFailure {
                 node_id: failed_node.to_string(),
@@ -848,6 +901,8 @@ impl TokenExecutor {
         prior_retry_backoff: &BTreeMap<String, String>,
         prior_activation_seq: u64,
         prior_wait_activity: &BTreeMap<String, Vec<String>>,
+        prior_mi_records: &BTreeMap<String, MiRecord>,
+        satisfied_activity_instance_id: Option<&str>,
         correlation: CoverageCorrelation,
     ) -> Result<StatefulExecResult, ExecError> {
         self.resume_inner(
@@ -866,6 +921,8 @@ impl TokenExecutor {
             prior_retry_backoff,
             prior_activation_seq,
             prior_wait_activity,
+            prior_mi_records,
+            satisfied_activity_instance_id,
             None,
             None,
             false,
@@ -897,6 +954,7 @@ impl TokenExecutor {
         prior_retry_backoff: &BTreeMap<String, String>,
         prior_activation_seq: u64,
         prior_wait_activity: &BTreeMap<String, Vec<String>>,
+        prior_mi_records: &BTreeMap<String, MiRecord>,
     ) -> Result<StatefulExecResult, ExecError> {
         let fired = match process.node(&fire.node_id) {
             Ok(Node::BoundaryEvent {
@@ -950,6 +1008,8 @@ impl TokenExecutor {
             prior_retry_backoff,
             prior_activation_seq,
             prior_wait_activity,
+            prior_mi_records,
+            None,
             fired,
             None,
             false,
@@ -977,6 +1037,8 @@ impl TokenExecutor {
         prior_retry_backoff: &BTreeMap<String, String>,
         prior_activation_seq: u64,
         prior_wait_activity: &BTreeMap<String, Vec<String>>,
+        prior_mi_records: &BTreeMap<String, MiRecord>,
+        satisfied_activity_instance_id: Option<&str>,
         fired_timer: Option<FiredTimer>,
         channel_call_failure: Option<ChannelCallFailure>,
         explicit_redrive: bool,
@@ -1095,6 +1157,8 @@ impl TokenExecutor {
         // re-park untouched. The entry this pass satisfies is consumed below (the Leave
         // reports it, then it is dropped — the activity completed).
         state.wait_activity = prior_wait_activity.clone();
+        state.mi_records = prior_mi_records.clone();
+        state.satisfied_activity = satisfied_activity_instance_id.map(str::to_string);
         // A correlated RELAY satisfying a channel-call node is that attempt SUCCEEDING: drop
         // its outstanding attempt count (exactly as a registered task's success does inside
         // `run_service_task`) so the `sutra.retry.<nodeId>` key does not ride every later
@@ -1183,7 +1247,23 @@ impl TokenExecutor {
             consumed.extend(race_siblings(process, node));
         }
         for node in &consumed {
-            state.wait_activity.remove(node);
+            // An MI node's satisfied wait resolves ONE iteration's binding, not the
+            // whole node's — sibling iterations stay parked under their own aiis
+            // (SF04-B). Every other wait consumes its node's bindings wholesale.
+            let scoped = state.mi_records.contains_key(node) && state.satisfied_activity.is_some();
+            if scoped {
+                let aii = state.satisfied_activity.clone().unwrap_or_default();
+                let mut empty = false;
+                if let Some(bound) = state.wait_activity.get_mut(node) {
+                    bound.retain(|a| a.as_str() != aii);
+                    empty = bound.is_empty();
+                }
+                if empty {
+                    state.wait_activity.remove(node);
+                }
+            } else {
+                state.wait_activity.remove(node);
+            }
         }
         for node in prior_waiting {
             if !consumed.contains(node) && !state.waiting.contains(node) {
@@ -1192,13 +1272,34 @@ impl TokenExecutor {
         }
         match entry {
             ResumeEntry::Leave(node) => {
+                // SF04-B: a wait node carrying a multi-instance record resolves ONE
+                // iteration, not the node — the MI bookkeeping decides whether the
+                // node itself completed. `resume_mi_leave` returns false while
+                // sibling iterations stay parked (it already restored the frontier
+                // and un-marked `prior_completed`); only a completed MI takes the
+                // ordinary leave path below.
+                let mi_done = if state.mi_records.contains_key(&node) {
+                    self.resume_mi_leave(&node, &mut state)
+                        .await
+                        .map_err(|signal| signal_to_error(signal, &state))?
+                } else {
+                    true
+                };
+                if !mi_done {
+                    return self
+                        .drive_stateful(state, &instance_event, start_node_id)
+                        .await;
+                }
                 // The satisfied wait is where the token leaves: report it (its park reported
                 // only the entry), so the journal records the wait the resume came through.
                 // Its NODE_LEFT names the SAME activity_instance_id the park's NODE_ENTERED
-                // carried — the wait activity completed, it was not re-activated.
-                let parked_activity = prior_wait_activity
-                    .get(&node)
-                    .and_then(|bound| bound.first().cloned());
+                // carried — the wait activity completed, it was not re-activated. For an
+                // MI iteration that is the satisfied aii, not the node's first binding.
+                let parked_activity = state.satisfied_activity.clone().or_else(|| {
+                    prior_wait_activity
+                        .get(&node)
+                        .and_then(|bound| bound.first().cloned())
+                });
                 let audit_sink = self.resolve_token_audit(&node, &state).left;
                 let left = TokenEvent {
                     deployment: state.deployment.clone(),
@@ -1281,6 +1382,7 @@ impl TokenExecutor {
                     .map(|(n, a)| (n.clone(), a.clone()))
                     .collect(),
                 pending_tasks: state.pending_tasks.clone(),
+                mi_records: state.mi_records.clone(),
             });
         }
         if !state.reached_end {
@@ -1608,24 +1710,36 @@ impl TokenExecutor {
             Node::MultiInstance {
                 id,
                 inner,
+                sequential,
                 loop_cardinality,
                 loop_data_input_ref,
                 input_data_item,
                 completion_condition,
                 ..
             } => {
-                self.run_multi_instance(
-                    id,
-                    inner,
-                    loop_cardinality.as_deref(),
-                    loop_data_input_ref.as_deref(),
-                    input_data_item.as_deref(),
-                    completion_condition.as_deref(),
-                    state,
-                )
-                .await?;
-                state.completed_activities.push(id.clone());
-                self.enqueue_outgoing(node_id, state);
+                // SF04-B: `true` = every iteration finished and the MI completed —
+                // the node leaves along its outgoing flows. `false` = iterations are
+                // parked/in flight: their waits are already on the frontier, the node
+                // did NOT leave (left_handled suppresses on_token_left/visited, the
+                // same posture as any wait-state node).
+                let mi_done = self
+                    .run_multi_instance(
+                        id,
+                        inner,
+                        *sequential,
+                        loop_cardinality.as_deref(),
+                        loop_data_input_ref.as_deref(),
+                        input_data_item.as_deref(),
+                        completion_condition.as_deref(),
+                        state,
+                    )
+                    .await?;
+                if mi_done {
+                    state.completed_activities.push(id.clone());
+                    self.enqueue_outgoing(node_id, state);
+                } else {
+                    left_handled = true;
+                }
             }
             Node::StandardLoop {
                 id,
@@ -4234,51 +4348,379 @@ impl TokenExecutor {
 
     #[allow(clippy::too_many_arguments)]
     #[async_recursion(?Send)]
+    /// SF04-B: enter a multi-instance activity. Builds (or continues) the durable
+    /// [`MiRecord`], then drives startable iterations until the MI completes or every
+    /// startable iteration is parked — each iteration is its own activity instance with
+    /// its own scoped vars (`loopCounter`/element), so a parking inner wait (a managed
+    /// `<q:task>` userTask today) suspests ONLY that iteration, never the whole MI.
+    /// Returns `true` when the MI node itself completed (the caller enqueues its
+    /// outgoing flows); `false` when iterations remain in flight.
+    #[allow(clippy::too_many_arguments)]
     async fn run_multi_instance(
         &self,
         id: &str,
         inner: &Node,
+        sequential: bool,
         loop_cardinality: Option<&str>,
         loop_data_input_ref: Option<&str>,
         input_data_item: Option<&str>,
         completion_condition: Option<&str>,
         state: &mut ExecutionState<'_>,
-    ) -> Result<(), Signal> {
-        let cardinality = self.resolve_cardinality(id, loop_cardinality, state)?;
-        let collection = self.resolve_collection(id, loop_data_input_ref, state)?;
-        let iterations = collection.as_ref().map(|c| c.len()).unwrap_or(cardinality);
-        let item_var = input_data_item.unwrap_or(sutra_bpmn::DEFAULT_LOOP_ITEM_VARIABLE);
-
-        for i in 0..iterations {
-            {
-                let mut ctx = state.ctx.borrow_mut();
+    ) -> Result<bool, Signal> {
+        if !state.mi_records.contains_key(id) {
+            let cardinality = self.resolve_cardinality(id, loop_cardinality, state)?;
+            let collection = self.resolve_collection(id, loop_data_input_ref, state)?;
+            let total = collection.as_ref().map(|c| c.len()).unwrap_or(cardinality);
+            let item_var = input_data_item.unwrap_or(sutra_bpmn::DEFAULT_LOOP_ITEM_VARIABLE);
+            let mut iterations = Vec::with_capacity(total);
+            for i in 0..total {
+                let mut vars = BTreeMap::new();
+                vars.insert(
+                    sutra_bpmn::LOOP_COUNTER_VARIABLE.to_string(),
+                    sutra_feel::value::canonical_string_of(&FeelValue::from(i as i64)),
+                );
                 if let Some(items) = &collection {
-                    let item = &items[i];
-                    if !item.is_null() {
-                        ctx.variables.insert(item_var, item.clone());
+                    if let Some(item) = items.get(i) {
+                        if !item.is_null() {
+                            vars.insert(
+                                item_var.to_string(),
+                                sutra_feel::value::canonical_string_of(item),
+                            );
+                        }
                     }
                 }
-                ctx.variables
-                    .insert(sutra_bpmn::LOOP_COUNTER_VARIABLE, FeelValue::from(i as i64));
+                iterations.push(MiIteration {
+                    index: i,
+                    activity_instance_id: String::new(),
+                    vars,
+                    done: false,
+                    completed: false,
+                });
             }
-            self.run_inner_activity(id, inner, state).await?;
-            if let Some(expr) = completion_condition {
-                let vars = state.ctx.borrow().variables.clone();
-                let done = (self.condition_evaluator)(expr, &vars).map_err(|e| {
-                    fatal_diag(
-                        codes::RUNTIME_MULTI_INSTANCE_COMPLETION_FAILED,
-                        format!(
-                            "Multi-instance {id} completionCondition '{expr}' failed: {}",
-                            e.message()
-                        ),
-                    )
-                })?;
-                if done {
-                    break;
+            state.mi_records.insert(
+                id.to_string(),
+                MiRecord {
+                    sequential,
+                    total,
+                    completed: 0,
+                    iterations,
+                },
+            );
+        }
+        let done = self
+            .drive_mi_iterations(id, inner, completion_condition, state)
+            .await?;
+        if done {
+            self.mi_finalize(id, state);
+        }
+        Ok(done)
+    }
+
+    /// Drive startable iterations of the MI at `node` until it completes or nothing more
+    /// can start this pass. Sequential MI starts at most the first unfinished iteration
+    /// and stops when it parks; parallel MI starts every not-yet-started iteration —
+    /// each parks or completes independently under its own `activity_instance_id`.
+    /// Returns `true` when the MI completed (caller runs [`Self::mi_finalize`]).
+    async fn drive_mi_iterations(
+        &self,
+        node: &str,
+        inner: &Node,
+        completion_condition: Option<&str>,
+        state: &mut ExecutionState<'_>,
+    ) -> Result<bool, Signal> {
+        let sequential = state
+            .mi_records
+            .get(node)
+            .map(|r| r.sequential)
+            .unwrap_or(false);
+        loop {
+            if self.mi_should_complete(node, completion_condition, state)? {
+                return Ok(true);
+            }
+            let next = state.mi_records.get(node).and_then(|rec| {
+                rec.iterations
+                    .iter()
+                    .position(|it| !it.done && it.activity_instance_id.is_empty())
+            });
+            let Some(idx) = next else {
+                return Ok(false);
+            };
+            self.run_mi_iteration(node, inner, idx, state).await?;
+            if sequential {
+                // One active iteration at a time: a park ends the drive; a synchronous
+                // completion loops back to `mi_should_complete` and the next index.
+                let parked = state
+                    .mi_records
+                    .get(node)
+                    .and_then(|rec| rec.iterations.get(idx))
+                    .is_some_and(|it| {
+                        !it.done
+                            && state
+                                .wait_activity
+                                .get(node)
+                                .is_some_and(|bound| bound.contains(&it.activity_instance_id))
+                    });
+                if parked {
+                    return Ok(false);
                 }
             }
         }
-        Ok(())
+    }
+
+    /// Run ONE iteration of the MI at `node`: inject its scoped vars, mint its activity
+    /// identity through [`Self::run_inner_activity`], then record the outcome — parked
+    /// (the wait binding carries the aii) or synchronously completed.
+    async fn run_mi_iteration(
+        &self,
+        node: &str,
+        inner: &Node,
+        idx: usize,
+        state: &mut ExecutionState<'_>,
+    ) -> Result<(), Signal> {
+        let scoped: Vec<(String, String)> = state
+            .mi_records
+            .get(node)
+            .and_then(|rec| rec.iterations.get(idx))
+            .map(|it| {
+                it.vars
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !scoped.is_empty() {
+            let vars = state.ctx.borrow().variables.clone();
+            for (name, raw) in &scoped {
+                let value = self.decode_mi_var(raw, &vars)?;
+                state.ctx.borrow_mut().variables.insert(name.clone(), value);
+            }
+        }
+        state.activity_instance_id = None;
+        let result = self.run_inner_activity(node, inner, state).await;
+        let aii = state.activity_instance_id.clone().unwrap_or_default();
+        state.activity_instance_id = None;
+        let parked = !aii.is_empty()
+            && state
+                .wait_activity
+                .get(node)
+                .is_some_and(|bound| bound.contains(&aii));
+        if let Some(rec) = state.mi_records.get_mut(node) {
+            if let Some(it) = rec.iterations.get_mut(idx) {
+                if it.activity_instance_id.is_empty() {
+                    it.activity_instance_id = aii;
+                }
+                if result.is_ok() && !parked && !it.done {
+                    it.done = true;
+                    it.completed = true;
+                    rec.completed += 1;
+                }
+            }
+        }
+        result
+    }
+
+    /// Whether the MI at `node` completes now: every iteration done, or the
+    /// `completionCondition` evaluates true — in which case the still-open iterations
+    /// are marked done (cancelled; `completed` stays false so `nrOfCompletedInstances`
+    /// counts only real completions).
+    fn mi_should_complete(
+        &self,
+        node: &str,
+        completion_condition: Option<&str>,
+        state: &mut ExecutionState<'_>,
+    ) -> Result<bool, Signal> {
+        let Some(rec) = state.mi_records.get(node) else {
+            return Ok(true);
+        };
+        if rec.iterations.iter().all(|it| it.done) {
+            return Ok(true);
+        }
+        let Some(expr) = completion_condition else {
+            return Ok(false);
+        };
+        let vars = state.ctx.borrow().variables.clone();
+        let done = (self.condition_evaluator)(expr, &vars).map_err(|e| {
+            fatal_diag(
+                codes::RUNTIME_MULTI_INSTANCE_COMPLETION_FAILED,
+                format!(
+                    "Multi-instance {node} completionCondition '{expr}' failed: {}",
+                    e.message()
+                ),
+            )
+        })?;
+        if !done {
+            return Ok(false);
+        }
+        if let Some(rec) = state.mi_records.get_mut(node) {
+            for it in &mut rec.iterations {
+                it.done = true;
+            }
+        }
+        Ok(true)
+    }
+
+    /// The MI at `node` completed: drop every iteration's wait binding and fresh
+    /// pending-task row (a `completionCondition` early exit cancels iterations still
+    /// parked — their durable task rows are swept by the step's node-level
+    /// `CancelNode`), publish the BPMN `nrOf*` variables, and remove the record.
+    fn mi_finalize(&self, node: &str, state: &mut ExecutionState<'_>) {
+        let Some(rec) = state.mi_records.remove(node) else {
+            return;
+        };
+        for it in &rec.iterations {
+            let aii = it.activity_instance_id.as_str();
+            if aii.is_empty() {
+                continue;
+            }
+            if let Some(bound) = state.wait_activity.get_mut(node) {
+                bound.retain(|a| a != aii);
+                if bound.is_empty() {
+                    state.wait_activity.remove(node);
+                }
+            }
+            state
+                .pending_tasks
+                .retain(|t| !(t.node_id == node && t.activity_instance_id == aii));
+        }
+        state.wait_activity.remove(node);
+        state.waiting.retain(|n| n != node);
+        let mut ctx = state.ctx.borrow_mut();
+        ctx.variables.insert(
+            "nrOfInstances".to_string(),
+            FeelValue::from(rec.total as i64),
+        );
+        ctx.variables
+            .insert("nrOfActiveInstances".to_string(), FeelValue::from(0i64));
+        ctx.variables.insert(
+            "nrOfCompletedInstances".to_string(),
+            FeelValue::from(rec.completed as i64),
+        );
+    }
+
+    /// Restore one MI scoped variable: the record stores the canonical FEEL literal,
+    /// evaluated once through the value evaluator (the same degradation contract the
+    /// snapshot codec uses for values that do not round-trip typed).
+    fn decode_mi_var(&self, raw: &str, vars: &Variables) -> Result<FeelValue, Signal> {
+        (self.value_evaluator)(raw, vars).map_err(|e| {
+            fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "multi-instance scoped variable '{raw}' did not decode: {}",
+                    e.message()
+                ),
+            )
+        })
+    }
+
+    /// SF04-B: a resume satisfied ONE iteration of the MI at `node`. Marks that
+    /// iteration done (its aii was already consumed from `wait_activity`), restores
+    /// its scoped vars, then either completes the MI — every iteration done or the
+    /// `completionCondition` fired — or drives the next startable iteration (the
+    /// sequential next step; parallel iterations were all started at fan-out).
+    /// Returns `true` when the MI node itself completed.
+    async fn resume_mi_leave(
+        &self,
+        node: &str,
+        state: &mut ExecutionState<'_>,
+    ) -> Result<bool, Signal> {
+        let process = state.process;
+        let Node::MultiInstance {
+            inner,
+            completion_condition,
+            ..
+        } = process.node(node).map_err(fatal)?
+        else {
+            return Err(fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "resume satisfied '{node}' carrying a multi-instance record, but the \
+                     deployed node is not a multiInstance — the snapshot and the model \
+                     disagree; refusing to guess."
+                ),
+            ));
+        };
+        let aii = state.satisfied_activity.clone().unwrap_or_default();
+        {
+            let Some(rec) = state.mi_records.get_mut(node) else {
+                return Err(fatal_diag(
+                    codes::RUNTIME_UNEXPECTED,
+                    format!(
+                        "Instance {} resumed '{node}' with no multi-instance record — \
+                         the snapshot lost its MI state; refusing to guess.",
+                        state.instance_id
+                    ),
+                ));
+            };
+            let Some(it) = rec
+                .iterations
+                .iter_mut()
+                .find(|it| !it.activity_instance_id.is_empty() && it.activity_instance_id == aii)
+            else {
+                return Err(fatal_diag(
+                    codes::RUNTIME_UNEXPECTED,
+                    format!(
+                        "Instance {} resumed multi-instance '{node}' under activity \
+                         '{aii}' but no iteration carries it — the task's activation is \
+                         not one this MI parked; refusing to guess.",
+                        state.instance_id
+                    ),
+                ));
+            };
+            if it.done {
+                return Err(fatal_diag(
+                    codes::RUNTIME_UNEXPECTED,
+                    format!(
+                        "Instance {} completed multi-instance '{node}' iteration '{aii}' \
+                         twice — a repeated completion must not advance the MI twice.",
+                        state.instance_id
+                    ),
+                ));
+            }
+            it.done = true;
+            it.completed = true;
+            rec.completed += 1;
+        }
+        // Restore the finished iteration's scoped vars before anything downstream reads
+        // them (outgoing gateway conditions, the next sequential iteration's base vars).
+        let scoped: Vec<(String, String)> = state
+            .mi_records
+            .get(node)
+            .and_then(|rec| {
+                rec.iterations
+                    .iter()
+                    .find(|it| it.activity_instance_id == aii)
+            })
+            .map(|it| {
+                it.vars
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !scoped.is_empty() {
+            let vars = state.ctx.borrow().variables.clone();
+            for (name, raw) in &scoped {
+                let value = self.decode_mi_var(raw, &vars)?;
+                state.ctx.borrow_mut().variables.insert(name.clone(), value);
+            }
+        }
+        let done = self
+            .drive_mi_iterations(node, inner, completion_condition.as_deref(), state)
+            .await?;
+        if done {
+            self.mi_finalize(node, state);
+            return Ok(true);
+        }
+        // Still open: the satisfied node was pushed to `prior_completed` before this
+        // pass knew the outcome — take it back so `completed_nodes` never claims a
+        // parked MI finished, and keep the node on the frontier for the sibling
+        // iterations still waiting.
+        state.prior_completed.remove(node);
+        state.prior_completed_ordered.retain(|n| n != node);
+        if !state.waiting.iter().any(|n| n == node) {
+            state.waiting.push(node.to_string());
+        }
+        Ok(false)
     }
 
     fn resolve_cardinality(
@@ -4464,7 +4906,16 @@ impl TokenExecutor {
         };
         self.notify(|l| l.on_token_entered(&event));
         let result = self.execute_inner(inner, state).await;
-        if result.is_ok() {
+        // A parked inner (a wait-state activity inside a multi-instance iteration,
+        // or a channel-call/retry park) did NOT leave — suppress NODE_LEFT exactly
+        // as the top-level wait arm does.
+        let parked = state.activity_instance_id.as_ref().is_some_and(|aii| {
+            state
+                .wait_activity
+                .get(id)
+                .is_some_and(|bound| bound.contains(aii))
+        });
+        if result.is_ok() && !parked {
             event.audit_sink = audit.left;
             event.payload_json = None;
             self.notify(|l| l.on_token_left(&event));
@@ -4501,6 +4952,29 @@ impl TokenExecutor {
             } => self.run_call_activity(id, called_element, state).await,
             Node::SubProcess { id, inner, .. } => {
                 self.run_embedded_sub_process(id, inner, state).await
+            }
+            // SF04-B: a wait-state inner parks THIS iteration only — the same park
+            // side-effects the top-level wait arm runs (fresh wait row, timer
+            // boundaries, a managed `<q:task>` row when bound). Other wait kinds
+            // (message catch, receive task, timer catch) stay refused: their resume
+            // semantics are not yet iteration-scoped.
+            Node::UserTask { id, name, task, .. } => {
+                match state.take_fired_timer_for(id) {
+                    Some(fired) if fired.interrupting => {
+                        self.route_timer_boundary(&fired.boundary_id, id, state)?;
+                    }
+                    Some(fired) => {
+                        self.route_non_interrupting_boundary(&fired.boundary_id, state);
+                        state.park_again(id);
+                        self.rearm_fired_boundary(&fired, state)?;
+                    }
+                    None => {
+                        state.park_fresh(id);
+                        self.schedule_timer_boundaries(id, state)?;
+                        self.emit_pending_task_inner(id, name.as_deref(), task.as_ref(), state)?;
+                    }
+                }
+                Ok(())
             }
             other => Err(fatal_diag(
                 codes::RUNTIME_UNEXPECTED,
@@ -4766,12 +5240,24 @@ impl TokenExecutor {
         node_id: &str,
         state: &mut ExecutionState<'_>,
     ) -> Result<(), Signal> {
-        let Ok(Node::UserTask {
-            name,
-            task: Some(binding),
-            ..
-        }) = state.process.node(node_id)
-        else {
+        let Ok(Node::UserTask { name, task, .. }) = state.process.node(node_id) else {
+            return Ok(());
+        };
+        self.emit_pending_task_inner(node_id, name.as_deref(), task.as_ref(), state)
+    }
+
+    /// Emit the managed-task row for a userTask whose binding the CALLER already holds —
+    /// the multi-instance inner arm cannot go through [`Self::emit_pending_task`]'s
+    /// `process.node()` lookup because the deployed node is the `multiInstance` wrapper,
+    /// not the `userTask` (SF04-B).
+    fn emit_pending_task_inner(
+        &self,
+        node_id: &str,
+        name: Option<&str>,
+        task: Option<&TaskBinding>,
+        state: &mut ExecutionState<'_>,
+    ) -> Result<(), Signal> {
+        let Some(binding) = task else {
             return Ok(());
         };
         if !state.task_parkable {
@@ -4829,7 +5315,7 @@ impl TokenExecutor {
         };
         state.pending_tasks.push(PendingTask {
             node_id: node_id.to_string(),
-            name: name.clone().unwrap_or_default(),
+            name: name.unwrap_or_default().to_string(),
             activity_instance_id,
             assignee,
             candidate_users,
@@ -5829,6 +6315,14 @@ struct ExecutionState<'p> {
     /// `park_again`, consumed entries dropped when the wait is satisfied. Several entries per
     /// node when a multi-instance inner activity parks concurrent iterations (SF04).
     wait_activity: BTreeMap<String, Vec<String>>,
+    /// Open multi-instance activities (SF04-B), seeded on resume from the snapshot's
+    /// `sutra.mi.<nodeId>` family, advanced as iterations start/complete/cancel. A record
+    /// is removed the moment its MI completes — its absence IS the completion.
+    mi_records: BTreeMap<String, MiRecord>,
+    /// The `activity_instance_id` of the wait THIS resume satisfies (a managed-task
+    /// completion's task row carries it; `None` for node-level resumes). An MI resume
+    /// uses it to find the exact iteration that finished.
+    satisfied_activity: Option<String>,
     /// Timer waits scheduled FRESH by this pass.
     timer_waits: Vec<TimerWait>,
     /// The timer boundary this resume pass is firing, consumed when the resume re-enters its
@@ -5996,6 +6490,8 @@ impl<'p> ExecutionState<'p> {
             prior_waiting: HashSet::new(),
             activity_instance_id: None,
             wait_activity: BTreeMap::new(),
+            mi_records: BTreeMap::new(),
+            satisfied_activity: None,
             timer_waits: Vec::new(),
             fired_timer: None,
             detached_reply: false,

@@ -324,6 +324,8 @@ async fn run_two_wait_instance(store: &Rc<InMemoryCoverageStore>, thread_coverag
             &BTreeMap::new(),
             0,
             &BTreeMap::new(),
+            &BTreeMap::new(),
+            None,
         )
         .await
         .unwrap();
@@ -356,6 +358,8 @@ async fn run_two_wait_instance(store: &Rc<InMemoryCoverageStore>, thread_coverag
             &BTreeMap::new(),
             0,
             &BTreeMap::new(),
+            &BTreeMap::new(),
+            None,
         )
         .await
         .unwrap();

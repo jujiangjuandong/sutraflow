@@ -2303,6 +2303,7 @@ impl ChannelEngine {
                 activation_seq,
                 wait_activity,
                 pending_tasks,
+                mi_records,
             } => {
                 // Respond-and-continue: when the pass parked at a `<q:reply continue>`
                 // service task, flush the produced reply to the caller NOW. Built BEFORE the park
@@ -2365,6 +2366,7 @@ impl ChannelEngine {
                                 retry_backoff: retry_backoff.clone(),
                                 activation_seq,
                                 wait_activity: wait_activity.clone(),
+                                mi_records: mi_records.clone(),
                                 pending_tasks: pending_tasks.clone(),
                                 pending_timers: timer_waits.clone(),
                                 emissions: Vec::new(),
@@ -2431,6 +2433,7 @@ impl ChannelEngine {
                     // authoritative from the pass (a first pass seeds both at zero).
                     activation_seq,
                     wait_activity,
+                    mi_records,
                     pending_tasks: pending_human_tasks(&pending_tasks, &binding.labels()),
                     // `on_instance_suspended` has fired synchronously on this thread; the
                     // listener's per-instance seq is now the high-water to persist.
@@ -3520,6 +3523,8 @@ impl ChannelEngine {
                     &snapshot.retry_backoff,
                     snapshot.activation_seq,
                     &snapshot.wait_activity,
+                    &snapshot.mi_records,
+                    None,
                     correlation,
                 )
                 .await
@@ -3846,6 +3851,8 @@ impl ChannelEngine {
                     &snapshot.retry_backoff,
                     snapshot.activation_seq,
                     &snapshot.wait_activity,
+                    &snapshot.mi_records,
+                    request.activity_instance_id.as_deref(),
                 )
                 .await
             {
@@ -4050,6 +4057,7 @@ impl ChannelEngine {
                 activation_seq,
                 wait_activity,
                 pending_tasks,
+                mi_records,
             } => {
                 // The re-park step carries the emissions collected up to this
                 // quiescent point.
@@ -4099,6 +4107,7 @@ impl ChannelEngine {
                                     fresh_waits,
                                     activation_seq,
                                     wait_activity,
+                                    mi_records,
                                     pending_tasks,
                                     relay_alias,
                                     task_completion: task_completion.cloned(),
@@ -4173,6 +4182,7 @@ impl ChannelEngine {
                     // pass, seeded from `prior_snapshot` at its start.
                     activation_seq,
                     wait_activity,
+                    mi_records,
                     pending_tasks: pending_task_rows,
                     // Preserve the ORIGINAL keyId (the migration-stable tenant anchor) the
                     // instance was first parked under; the resume path has no channel binding, so
@@ -4600,6 +4610,7 @@ impl ChannelEngine {
                         &snapshot.retry_backoff,
                         snapshot.activation_seq,
                         &snapshot.wait_activity,
+                        &snapshot.mi_records,
                     )
                     .await
             } else if retry_redrive || process.has_continue_reply(&fire.node_id) {
@@ -4620,6 +4631,8 @@ impl ChannelEngine {
                         &snapshot.retry_backoff,
                         snapshot.activation_seq,
                         &snapshot.wait_activity,
+                        &snapshot.mi_records,
+                        None,
                     )
                     .await
             } else {
@@ -4637,6 +4650,7 @@ impl ChannelEngine {
                         &snapshot.retry_backoff,
                         snapshot.activation_seq,
                         &snapshot.wait_activity,
+                        &snapshot.mi_records,
                     )
                     .await
             };
@@ -4881,6 +4895,7 @@ impl ChannelEngine {
                     &snapshot.retry_backoff,
                     snapshot.activation_seq,
                     &snapshot.wait_activity,
+                    &snapshot.mi_records,
                 )
                 .await;
             let result = match result {
@@ -5688,6 +5703,8 @@ impl ChannelEngine {
                         &chain.retry_backoff,
                         chain.activation_seq,
                         &chain.wait_activity,
+                        &chain.mi_records,
+                        None,
                         correlation,
                     )
                     .await;
@@ -5722,6 +5739,7 @@ impl ChannelEngine {
                         &chain.retry_backoff,
                         chain.activation_seq,
                         &chain.wait_activity,
+                        &chain.mi_records,
                     )
                     .await;
                 (boundary, result)
@@ -5753,6 +5771,7 @@ impl ChannelEngine {
                         &chain.retry_backoff,
                         chain.activation_seq,
                         &chain.wait_activity,
+                        &chain.mi_records,
                     )
                     .await;
                 (node_id.to_string(), result)
@@ -5811,6 +5830,7 @@ impl ChannelEngine {
                 activation_seq,
                 wait_activity,
                 pending_tasks,
+                mi_records,
                 ..
             } => {
                 chain.waiting_nodes = waiting_nodes;
@@ -5831,6 +5851,7 @@ impl ChannelEngine {
                 chain.retry_backoff = retry_backoff;
                 chain.activation_seq = activation_seq;
                 chain.wait_activity = wait_activity;
+                chain.mi_records = mi_records;
                 chain.pending_tasks.extend(pending_tasks);
                 chain.pending_timers.extend(timer_waits);
                 chain.audit_seq = chain.audit_seq.max(self.take_audit_seq(&chain.instance_id));
@@ -6056,6 +6077,7 @@ impl ChannelEngine {
             retry_backoff: chain.retry_backoff.clone(),
             activation_seq: chain.activation_seq,
             wait_activity: chain.wait_activity.clone(),
+            mi_records: chain.mi_records.clone(),
             pending_tasks: pending_human_tasks(&chain.pending_tasks, &chain.labels()),
             // The chain's own high-water (taken at its last quiescent point) or what the
             // listener still holds, whichever is later.
@@ -6522,6 +6544,7 @@ impl ChannelEngine {
             retry_backoff: pass.retry_backoff,
             activation_seq: pass.activation_seq,
             wait_activity: pass.wait_activity,
+            mi_records: pass.mi_records,
             pending_tasks: pass.pending_tasks,
             pending_timers: pass.timer_waits,
             emissions: Vec::new(),
@@ -7128,6 +7151,9 @@ pub struct InlineChain {
     /// The wait→`activity_instance_id`s bindings the chain's passes reached (several per
     /// node when a multi-instance inner activity parks concurrent iterations, SF04).
     wait_activity: BTreeMap<String, Vec<String>>,
+    /// Open multi-instance records the chain's passes reached (SF04-B) — accumulated
+    /// like `wait_activity`, persisted under `sutra.mi.<nodeId>`.
+    mi_records: BTreeMap<String, sutra_executor::MiRecord>,
     /// Managed `<q:task>` parks the chain's passes emitted (SF03-A) — accumulated across
     /// passes like `fresh_waits`, mapped to `PendingHumanTask` at the durable park.
     pending_tasks: Vec<sutra_executor::PendingTask>,
@@ -7210,6 +7236,7 @@ struct StoredPass {
     retry_backoff: BTreeMap<String, String>,
     activation_seq: u64,
     wait_activity: BTreeMap<String, Vec<String>>,
+    mi_records: BTreeMap<String, sutra_executor::MiRecord>,
     pending_tasks: Vec<sutra_executor::PendingTask>,
     fresh_waits: Vec<String>,
     relay_alias: Option<(String, String)>,

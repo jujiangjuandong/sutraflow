@@ -32,6 +32,7 @@
 //! | `sutra.retry.<nodeId>` | per `<q:retry>` task with failed attempts > 0 |
 //! | `sutra.activationSeq` | when > 0 — the activity-instance high-water (SF02) |
 //! | `sutra.waitAct.<nodeId>` | per parked wait node's `activity_instance_id` |
+//! | `sutra.mi.<nodeId>` | open multi-instance record (JSON, SF04) |
 //!
 //! Transient variables are NEVER serialized — the caller simply omits them from
 //! [`InstanceSnapshot::variables`]; there is no key to suppress here.
@@ -165,6 +166,10 @@ const K_ACTIVATION_SEQ: &str = "sutra.activationSeq";
 /// the activity that actually waited). Open-keyed like [`K_RETRY_PREFIX`]: absent = the wait
 /// predates activity identity, which reads as "no binding" rather than failing a resume.
 const K_WAIT_ACT_PREFIX: &str = "sutra.waitAct.";
+/// Per open multi-instance node, its runtime record as opaque JSON — the executor owns the
+/// record's schema (persistence stays domain-neutral, same contract as the variable codec);
+/// a corrupt payload fails decode at the bridge rather than silently dropping iterations.
+const K_MI_PREFIX: &str = "sutra.mi.";
 /// The migration-stable crypto anchor — the `keyId` (tenant label) used to derive the
 /// DEK and build the AAD for this snapshot's `sutra.enc.` values. Written ONLY when at least one
 /// value is encrypted; stored plaintext (it is not secret) so `read`/`load` rebuilds the cipher
@@ -218,6 +223,10 @@ pub struct InstanceSnapshot {
     /// several iterations at the same node — SF04). Lets a resume name the SAME activity on
     /// `NODE_LEFT` and, later, fence a late relay to the activity that actually waited.
     wait_activity: BTreeMap<String, Vec<String>>,
+    /// Per open multi-instance node, its runtime record as opaque JSON (`sutra.mi.<nodeId>`).
+    /// The executor serializes [`sutra_executor::MiRecord`]; persistence stores the string
+    /// verbatim and the bridge decodes it — absent key = no open MI (pre-SF04 snapshots).
+    mi_records: BTreeMap<String, String>,
 }
 
 /// Routing keys peeked from persisted bytes without resuming (mirrors
@@ -329,6 +338,7 @@ impl InstanceSnapshot {
             failure_detail: String::new(),
             activation_seq: 0,
             wait_activity: BTreeMap::new(),
+            mi_records: BTreeMap::new(),
         }
     }
 
@@ -360,6 +370,7 @@ impl InstanceSnapshot {
             failure_detail: String::new(),
             activation_seq: 0,
             wait_activity: BTreeMap::new(),
+            mi_records: BTreeMap::new(),
         }
     }
 
@@ -467,6 +478,17 @@ impl InstanceSnapshot {
         self
     }
 
+    /// Sets the open multi-instance records (`sutra.mi.<nodeId>` → opaque JSON). Blank
+    /// payloads are dropped; a node whose MI completed simply has no entry.
+    #[must_use]
+    pub fn with_mi_records(mut self, mi_records: BTreeMap<String, String>) -> Self {
+        self.mi_records = mi_records
+            .into_iter()
+            .filter(|(_, json)| !json.trim().is_empty())
+            .collect();
+        self
+    }
+
     /// Decodes snapshot bytes with no cipher — every generation, as long as nothing is encrypted.
     /// Absent keys default per the decode contract. A snapshot carrying `sutra.enc.` (encrypted)
     /// values requires [`read_encrypted`](Self::read_encrypted) with a cipher — `read` fails closed
@@ -522,6 +544,7 @@ impl InstanceSnapshot {
         let mut retry_attempts = BTreeMap::new();
         let mut retry_backoff = BTreeMap::new();
         let mut wait_activity = BTreeMap::new();
+        let mut mi_records = BTreeMap::new();
         for (key, value) in map {
             if let Some(name) = key.strip_prefix(K_VAR_PREFIX) {
                 variables.insert(name.to_owned(), decode_value(value));
@@ -580,6 +603,12 @@ impl InstanceSnapshot {
                 if !activities.is_empty() {
                     wait_activity.insert(node_id.to_owned(), activities);
                 }
+            } else if let Some(node_id) = key.strip_prefix(K_MI_PREFIX) {
+                // Opaque JSON owned by the executor — stored verbatim, decoded by the
+                // bridge (fail-closed there). Empty payloads read as "no record".
+                if !value.trim().is_empty() {
+                    mi_records.insert(node_id.to_owned(), value.to_owned());
+                }
             }
         }
 
@@ -610,6 +639,7 @@ impl InstanceSnapshot {
             failure_detail: get(K_FAILURE_DETAIL),
             activation_seq,
             wait_activity,
+            mi_records,
         })
     }
 
@@ -675,6 +705,12 @@ impl InstanceSnapshot {
                 )
             })
             .filter(|(_, joined)| !joined.is_empty())
+            .collect();
+        // Open MI records ride the same open-key family — the JSON is stored verbatim.
+        let mi_records: Vec<(String, String)> = self
+            .mi_records
+            .iter()
+            .map(|(node, json)| (format!("{K_MI_PREFIX}{node}"), json.clone()))
             .collect();
 
         // The generation is decided BEFORE any value is rendered: it selects the value encoding,
@@ -766,6 +802,9 @@ impl InstanceSnapshot {
             entries.push((k.as_str(), v.as_str()));
         }
         for (k, v) in &wait_activities {
+            entries.push((k.as_str(), v.as_str()));
+        }
+        for (k, v) in &mi_records {
             entries.push((k.as_str(), v.as_str()));
         }
         for (k, v) in &var_pairs {
@@ -1168,6 +1207,13 @@ impl InstanceSnapshot {
     /// [`with_wait_activity`](Self::with_wait_activity).
     pub fn wait_activity(&self) -> &BTreeMap<String, Vec<String>> {
         &self.wait_activity
+    }
+
+    /// Per open multi-instance node, its runtime record as opaque JSON
+    /// (`sutra.mi.<nodeId>`). See [`with_mi_records`](Self::with_mi_records); the executor
+    /// owns the schema and the bridge decodes it fail-closed.
+    pub fn mi_records(&self) -> &BTreeMap<String, String> {
+        &self.mi_records
     }
 
     /// The fatal step's diagnostic code on a FAILED snapshot; empty otherwise.
