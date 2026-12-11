@@ -139,7 +139,11 @@ evidence). Fresh evidence: `tests/flowable8-parity/evidence/*20261211*`.
 - `3336d10`: supply-chain job FAILED — crates.io yanked `ecdsa 0.17.0`,
   `serde/serde_core/serde_derive 1.0.229`; fixed by `7d18def`
   (`cargo update` patch bumps; `cargo check --workspace` clean locally).
-- `7d18def`: CI re-running — see PR #4 checks for final run ids.
+- `7d18def`/`90dd367` (final head): all checks SUCCESS — ci.yml run
+  48738795305 (actionlint, rustfmt, clippy+archtest, tier-1 `make test`,
+  `make audit`, `make scan-deps`, CLI windows-2025 + macos-15),
+  dev-stack smoke run 48738795451, CodeQL run 48738795608, mdBook run
+  48738795706.
 
 ## 8. Concurrency & fault-injection evidence
 
