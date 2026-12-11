@@ -2,8 +2,9 @@
 
 Reference: Flowable `8.0.0` @ `0779d68e5a3385b74d8acb8bc37901ff54513249`.
 Subject: Sutra upstream `v0.9.0` @ `1f6dbb9322691c8a1754f25befe2f37c9aaa0567`;
-SF03 rows updated against branch `agent/sf03-a-human-task-entity` @ `0be6766`
-(see `docs/SF03-HUMAN-TASK-ADR.md`, `docs/SF03-HT-PROBE-MATRIX.md`).
+SF03 rows updated against branch `agent/sf03-a-human-task-entity` @ `d5050ee`
+(see `docs/SF03-HUMAN-TASK-ADR.md`, `docs/SF03-HT-PROBE-MATRIX.md`;
+PAR-001…011 + HT01–HT24 re-verified live 2026-12-11 on real PostgreSQL 16).
 
 Status legend (exactly one per row — no mixed states):
 SUPPORTED / PARTIAL / MISSING / INCOMPATIBLE / NOT RUN /

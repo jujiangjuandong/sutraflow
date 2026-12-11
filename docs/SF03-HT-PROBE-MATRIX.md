@@ -15,7 +15,7 @@ Evidence: `tests/flowable8-parity/evidence/ht*-*.json` (logs are git-ignored).
 Principals: `ann`/`alice`/`bob` (candidate users), `carol` (candidate via
 `finance` group), `dave` (ineligible), `otto` (tenant `other`).
 
-## Results (2026-12-07, engine @ 3d4e839)
+## Results (2026-12-07, engine @ 3d4e839; **re-verified 2026-12-11 @ `d5050ee`** post-sqlx-0.9/jsonwebtoken-12/rsa-0.10 supply-chain merge — driver re-run 15/15 scenario groups PASS, fresh evidence `ht*-20261211-*.json`; PAR-001…011 re-run same day, all PASS — see `docs/SF02-PROBE-MATRIX.md`)
 
 | Probe | Requirement | Result | Evidence |
 |---|---|---|---|

@@ -14,7 +14,7 @@ channels, dev-only apikey). Evidence: `tests/flowable8-parity/evidence/par-*.{js
 Run: `python3 runners/sf02_probes.py [PAR-002 …]` — exit 0 only if every check
 passes. A FAIL check is a **recorded divergence**, not a harness error.
 
-## Results (latest run per scenario, 2026-12-04, post-SF02-B engine)
+## Results (latest run per scenario, 2026-12-11, engine @ `d5050ee` — post-SF03 + supply-chain fixes; identical verdicts to the 2026-12-04 post-SF02-B run)
 
 | Probe | Semantics | Flowable 8.0.0 | SutraFlow | Verdict |
 |---|---|---|---|---|

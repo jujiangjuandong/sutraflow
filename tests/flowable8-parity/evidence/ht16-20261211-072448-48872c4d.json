@@ -1,0 +1,39 @@
+{
+  "scenario": "HT16",
+  "title": "timer boundary task consistency",
+  "run_id": "ht16-20261211-072448-48872c4d",
+  "checks": [
+    {
+      "name": "post_htt-start",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht16",
+      "status": "PASS",
+      "detail": "ht16-20261211072448-e96ddd3a"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=71b79f4f-8e7b-408b-a201-3ef5e9c4ac29"
+    },
+    {
+      "name": "ht16.instance_terminal",
+      "status": "PASS",
+      "detail": "timer fired"
+    },
+    {
+      "name": "ht16.task_cancelled",
+      "status": "PASS",
+      "detail": "['4633c018-2c55-44fb-b5f7-eb3fe82961dc', 'CANCELLED', '', '', '2', '71b79f4f-8e7b-408b-a201-3ef5e9c4ac29', '71b79f4f-8e7b-408b-a201-3ef5e9c4ac29:2', 'ht']"
+    },
+    {
+      "name": "ht16.cancel_audit",
+      "status": "PASS",
+      "detail": "1"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}
