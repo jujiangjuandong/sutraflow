@@ -1,0 +1,49 @@
+{
+  "scenario": "HT09",
+  "title": "transfer revokes old assignee",
+  "run_id": "ht09-20261206-083840-1a6a25f7",
+  "checks": [
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht09",
+      "status": "PASS",
+      "detail": "ht09-20261206083840-3a225add"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=f647b23c-8e2d-45e3-baf6-83efb7ab8c70"
+    },
+    {
+      "name": "ht09.transfer_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht09.new_assignee_owner",
+      "status": "PASS",
+      "detail": "['7165c067-6baa-4a1a-94eb-8d544692b246', 'ASSIGNED', 'bob', 'ann', '3', 'f647b23c-8e2d-45e3-baf6-83efb7ab8c70', 'f647b23c-8e2d-45e3-baf6-83efb7ab8c70:2', 'ht']"
+    },
+    {
+      "name": "ht09.old_assignee_403",
+      "status": "PASS",
+      "detail": "HTTP 403"
+    },
+    {
+      "name": "ht09.old_assignee_delegate_403",
+      "status": "PASS",
+      "detail": "HTTP 403"
+    },
+    {
+      "name": "ht09.new_assignee_completes",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

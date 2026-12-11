@@ -60,12 +60,12 @@ use sutra_persistence::snapshot::{InstanceSnapshot, RawSnapshot, SnapshotCrypto}
 use crate::snapshot_values;
 use sutra_persistence::step::{
     commit_step_with_timers_releasing_retiring_gated, CommitGate as _, StepAlias, StepSubject,
-    StepTimerWait, StepWait, StepWrite,
+    StepTaskWrite, StepTimerWait, StepWait, StepWrite,
 };
 use sutra_persistence::stores::{
-    DeadLetterRow, InboxSeenState, InboxStore, InstanceStore, OutboxEntry, PgDeadLetterStore,
-    PgInboxStore, PgInflightChainStore, PgInstanceStore, PgOutboxStore,
-    ReplyMode as PersistReplyMode,
+    DeadLetterRow, InboxSeenState, InboxStore, InstanceStore, NewHumanTask, OutboxEntry,
+    PgDeadLetterStore, PgHumanTaskStore, PgInboxStore, PgInflightChainStore, PgInstanceStore,
+    PgOutboxStore, ReplyMode as PersistReplyMode,
 };
 use sutra_persistence::{DeploymentId as PersistDeploymentId, PersistenceError};
 
@@ -523,7 +523,9 @@ impl PersistenceBridge {
         .with_sensitive(snapshot.sensitive.clone())
         .with_coverage(snapshot.coverage.clone())
         .with_retry_attempts(snapshot.retry_attempts.clone())
-        .with_retry_backoff(snapshot.retry_backoff.clone());
+        .with_retry_backoff(snapshot.retry_backoff.clone())
+        .with_activation_seq(snapshot.activation_seq)
+        .with_wait_activity(snapshot.wait_activity.clone());
 
         match &self.key_provider {
             Some(provider) if !snapshot.encrypt_names.is_empty() && !snapshot.key_id.is_empty() => {
@@ -763,21 +765,85 @@ fn step_timer_waits(
         .collect()
 }
 
-#[async_trait::async_trait(?Send)]
-impl InstanceBridge for PersistenceBridge {
-    /// `commit_complete` deletes the instance's `channel_instance` row in its own transaction.
-    fn terminal_commit_releases_admission(&self) -> bool {
-        true
-    }
+/// Parse an RFC 3339 task timestamp (`<q:task @dueDate>`/`@followUpDate` resolved values).
+fn parse_task_instant(raw: &str, field: &str, node: &str) -> Result<OffsetDateTime, Diagnostic> {
+    OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339).map_err(|e| {
+        Diagnostic::error(
+            channel_codes::RUNTIME_UNEXPECTED,
+            format!("<q:task> @{field} on '{node}' is not RFC 3339 ('{raw}'): {e}"),
+        )
+    })
+}
 
-    async fn commit_park(
+impl PersistenceBridge {
+    /// The managed-task writes a step carries (SF03-A): `pending_tasks` → `Create` rows, and a
+    /// `CancelNode` sweep for every wait this step resolved by a NON-task cause (a managed
+    /// userTask has no channel, so a satisfied wait here is a timer boundary / migration —
+    /// never a message). The task-complete path supplies its own `Complete` write instead
+    /// (see `commit_task_complete`).
+    fn step_task_writes(
+        &self,
+        snapshot: &SuspendedInstance,
+        instance: Uuid,
+        satisfied_wait_nodes: &[String],
+    ) -> Result<Vec<StepTaskWrite>, Diagnostic> {
+        // Cancel sweeps run BEFORE creates: a `CancelNode` fence names the wait's
+        // `activity_instance_id`, and a node re-parked by this same step carries the NEW
+        // activation's id in `wait_activity` — sweeping after the create would kill the
+        // task this step just minted (observed live: loop re-entry cancelled its own
+        // fresh task). No sweep can ever target a same-step create legitimately: the
+        // `(instance, activity_instance_id)` unique index means a fresh park's aii
+        // cannot already have a task row.
+        let mut writes = Vec::new();
+        for node in satisfied_wait_nodes {
+            writes.push(StepTaskWrite::CancelNode {
+                node_id: node.clone(),
+                activity_instance_id: snapshot.wait_activity.get(node).cloned(),
+                reason: "WAIT_RESOLVED".to_string(),
+            });
+        }
+        for task in &snapshot.pending_tasks {
+            writes.push(StepTaskWrite::Create(NewHumanTask {
+                instance_id: instance,
+                process_id: snapshot.process_id.clone(),
+                process_version: task.process_version.clone(),
+                node_id: task.node_id.clone(),
+                activity_instance_id: task.activity_instance_id.clone(),
+                name: task.name.clone(),
+                assignee: task.assignee.clone(),
+                candidate_users: task.candidate_users.clone(),
+                candidate_groups: task.candidate_groups.clone(),
+                priority: task.priority,
+                due_date: task
+                    .due_date
+                    .as_deref()
+                    .map(|raw| parse_task_instant(raw, "dueDate", &task.node_id))
+                    .transpose()?,
+                follow_up_date: task
+                    .follow_up_date
+                    .as_deref()
+                    .map(|raw| parse_task_instant(raw, "followUpDate", &task.node_id))
+                    .transpose()?,
+                tenant_id: task.tenant.clone(),
+            }));
+        }
+        Ok(writes)
+    }
+    /// The shared wait→wait commit body: `task_writes` are the caller-assembled managed-task
+    /// writes (creates + non-task cancel sweeps for [`Self::commit_repark_retiring`]; a
+    /// leading `Complete` plus the same set for [`Self::commit_task_complete`]).
+    #[allow(clippy::too_many_arguments)]
+    async fn repark_commit(
         &self,
         deployment: &sutra_executor::DeploymentId,
         instance_id: &str,
         snapshot: &SuspendedInstance,
+        satisfied_wait_nodes: &[String],
         aliases: &[AliasRecord],
         timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
+        retired_aliases: &[AliasRecord],
+        task_writes: Vec<StepTaskWrite>,
     ) -> Result<(), Diagnostic> {
         let dep = persist_dep(deployment)?;
         let instance = parse_instance(instance_id)?;
@@ -794,7 +860,7 @@ impl InstanceBridge for PersistenceBridge {
                     correlation_key: None,
                 })
                 .collect(),
-            resolved_waits: Vec::new(),
+            resolved_waits: satisfied_wait_nodes.to_vec(),
             aliases: aliases
                 .iter()
                 .map(|a| StepAlias {
@@ -805,28 +871,34 @@ impl InstanceBridge for PersistenceBridge {
                 .collect(),
             subjects: self.blind_subjects(snapshot)?,
             outbox: outbox_entries(&dep, emissions)?,
-            // Structurally empty on an initial park (a call's first failure needs a later
-            // timeout/poison), but derived uniformly: the marked set IS the withdrawal set.
+            // The channel-call retry WITHDRAWAL set: every node in a backoff window at this
+            // quiescent point loses its outstanding request rows in the same commit (a
+            // superseded request must neither deliver late nor poison later). Idempotent —
+            // the marked set is authoritative per snapshot, and a re-drive clears its node's
+            // marker BEFORE the fresh emission enqueues.
             withdrawn_call_nodes: snapshot.retry_backoff.keys().cloned().collect(),
             inbox_seen: self.pending_for(&dep),
+            tasks: task_writes,
         };
         let timers = step_timer_waits(timer_waits, &snapshot.process_id)?;
+        // Re-park = the wait→wait shape of a RESUMED step: the claim taken before rehydrate
+        // is handed back inside this same transaction, so the new frontier and the
+        // hand-back become visible together (and a crash before the commit leaves the claim
+        // for the StuckInstanceScanner rather than a half-advanced instance).
+        // The waits this step resolved lose their correlation keys in the same transaction.
+        let retired: Vec<(String, String)> = retired_aliases
+            .iter()
+            .map(|a| (a.name.clone(), a.value.clone()))
+            .collect();
         let reserved = self.reserve_local(&mut step.outbox);
-        // NO claim, and nothing to release: a park is the FIRST persist of a NEW instance
-        // (the dispatcher's park arm is the sole caller, with an id minted microseconds ago
-        // on this actor thread). Until this transaction commits there is no row, no alias
-        // and no timer pointing at the instance, so no other replica can name it — a fresh
-        // instance is unreachable, which is a stronger guarantee than a claim. Ownership
-        // only becomes meaningful from the first RESUME onwards, which is where the claim
-        // is taken and `commit_repark` hands it back.
         let gate = self.audit_gate();
-        let committed = commit_riding_out_outage("park step commit", || {
+        let committed = commit_riding_out_outage("re-park step commit", || {
             commit_step_with_timers_releasing_retiring_gated(
                 &self.pool,
                 &step,
                 &timers,
-                None,
-                &[],
+                Some(&self.claim_owner),
+                &retired,
                 &gate,
             )
         })
@@ -837,97 +909,42 @@ impl InstanceBridge for PersistenceBridge {
         if let (Err(_), Some(d)) = (&committed, gate_failure) {
             return Err(d);
         }
-        committed.map_err(|e| persistence_diag("park step commit failed", &e))?;
+        let outcome = committed.map_err(|e| persistence_diag("re-park step commit failed", &e))?;
+        // SF03-E: project the committed task writes into TASK_* audit events. Post-commit,
+        // best-effort — the task rows are authoritative; a projection failure is logged.
+        crate::task_audit::emit_step_task_audit(
+            &self.pool,
+            self.audit.as_ref(),
+            &dep,
+            instance,
+            &outcome,
+        )
+        .await;
         info!(
             instance_id,
             deployment = deployment.value(),
+            satisfied = ?satisfied_wait_nodes,
+            retired_aliases = retired.len(),
             waiting = ?snapshot.waiting_nodes,
             timers = timer_waits.len(),
             emissions = emissions.len(),
-            "instance parked (snapshot + waits + timers + aliases + outbox in one step)"
+            "instance re-parked at a new frontier"
         );
         Ok(())
     }
 
-    async fn load(
-        &self,
-        deployment: &sutra_executor::DeploymentId,
-        instance_id: &str,
-    ) -> Result<Option<SuspendedInstance>, Diagnostic> {
-        let dep = persist_dep(deployment)?;
-        let instance = parse_instance(instance_id)?;
-        let row = self
-            .instances
-            .load(&dep, instance)
-            .await
-            .map_err(|e| persistence_diag("instance load failed", &e))?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        // Decrypt at-rest values when the snapshot self-describes a keyId (fail-closed on a missing
-        // provider). The keyId itself is carried forward so a re-park re-encrypts under the same
-        // migration-stable anchor even though the resume path has no channel binding.
-        let raw = RawSnapshot::parse(&row.serialised).map_err(decode_diag)?;
-        let key_id = raw.key_id().unwrap_or_default().to_owned();
-        let decoded = decode_raw_snapshot(self.key_provider.as_deref(), &raw, instance_id)?;
-        Ok(Some(SuspendedInstance {
-            process_id: decoded.process_id().to_string(),
-            deployment_id: decoded.deployment_id().to_string(),
-            status: decoded.status().to_string(),
-            suspended: decoded.is_suspended(),
-            completed_nodes: decoded.completed_nodes().to_vec(),
-            variables: decoded
-                .variables()
-                .iter()
-                .map(|(k, v)| (k.clone(), snapshot_values::to_feel(v)))
-                .collect(),
-            sensitive: decoded.sensitive().to_vec(),
-            waiting_nodes: decoded.waiting_nodes().to_vec(),
-            start_node: decoded.start_node().to_string(),
-            coverage: decoded.coverage().clone(),
-            retry_attempts: decoded.retry_attempts().clone(),
-            retry_backoff: decoded.retry_backoff().clone(),
-            audit_seq: decoded.audit_seq(),
-            key_id,
-            // Recomputed fresh at each re-park (persisted_variables) — not needed on load.
-            encrypt_names: Vec::new(),
-            subjects: Vec::new(),
-        }))
-    }
-
-    async fn find_live_alias(
-        &self,
-        deployment: &sutra_executor::DeploymentId,
-        name: &str,
-        value: &str,
-    ) -> Result<Option<String>, Diagnostic> {
-        let dep = persist_dep(deployment)?;
-        let store = sutra_persistence::stores::PgAliasStore::new(self.pool.clone());
-        let owner = sutra_persistence::stores::AliasStore::find_live(&store, &dep, name, value)
-            .await
-            .map_err(|e| persistence_diag("alias findLive failed", &e))?;
-        Ok(owner.map(|u| u.to_string()))
-    }
-
-    async fn alias_ended(
-        &self,
-        deployment: &sutra_executor::DeploymentId,
-        name: &str,
-        value: &str,
-    ) -> Result<bool, Diagnostic> {
-        let dep = persist_dep(deployment)?;
-        let store = sutra_persistence::stores::PgAliasStore::new(self.pool.clone());
-        store
-            .owned_only_by_ended(&dep, name, value)
-            .await
-            .map_err(|e| persistence_diag("alias ended lookup failed", &e))
-    }
-
-    async fn commit_complete(
+    /// The terminal step shared by [`InstanceBridge::commit_complete`] and
+    /// [`InstanceBridge::commit_task_complete_terminal`]: retain-or-delete + resolve waits +
+    /// retire aliases + cancel open human tasks + enqueue emissions — ONE transaction. When
+    /// `task_flip` is `Some`, the managed task's guarded COMPLETED transition runs inside the
+    /// same commit BEFORE the open-task sweep (a completed task is terminal, so the sweep
+    /// cannot touch it); a guard miss fails the whole step (HT07/HT14).
+    async fn terminal_step(
         &self,
         deployment: &sutra_executor::DeploymentId,
         instance_id: &str,
         emissions: &[OutboxEmission],
+        task_flip: Option<(Uuid, Option<i32>, Option<String>)>,
     ) -> Result<(), Diagnostic> {
         let dep = persist_dep(deployment)?;
         let instance = parse_instance(instance_id)?;
@@ -1015,20 +1032,84 @@ impl InstanceBridge for PersistenceBridge {
                 PgOutboxStore::enqueue_in(&mut tx, entry).await?;
             }
             PgInflightChainStore::clear_in(&mut tx, &dep, instance).await?;
+            // A task-completion-driven terminal flips ITS task first: the guarded
+            // COMPLETED transition must land before the open-task sweep below, or the
+            // sweep would cancel the very task whose completion is terminating the
+            // instance (and the flip's legal-source guard would then miss).
+            let mut task_transitions: Vec<sutra_persistence::stores::TaskTransition> = Vec::new();
+            if let Some((task_id, expected_version, actor)) = &task_flip {
+                let moved = PgHumanTaskStore::transition_in(
+                    &mut tx,
+                    &dep,
+                    *task_id,
+                    *expected_version,
+                    &sutra_persistence::stores::TaskOp::Complete {
+                        actor: actor.clone(),
+                    },
+                )
+                .await?;
+                match moved {
+                    Some(t) => task_transitions.push(t),
+                    None => {
+                        return Err(PersistenceError::InvalidArgument(format!(
+                            "human_task {task_id} cannot complete inside the terminal step for \
+                             instance {instance_id} (missing, terminal, or version conflict)"
+                        )));
+                    }
+                }
+            }
+            // Managed human tasks of a terminating instance cancel in the SAME commit (HT15):
+            // no open task may outlive the flow that created it. Runs AFTER the task flip so
+            // the completing task is already COMPLETED and untouched by the sweep.
+            task_transitions.extend(
+                PgHumanTaskStore::cancel_open_for_instance_in(
+                    &mut tx,
+                    &dep,
+                    instance,
+                    "INSTANCE_TERMINATED",
+                )
+                .await?,
+            );
             gate.before_commit(&mut tx).await?;
             tx.commit()
                 .await
                 .map_err(PersistenceError::db("terminal step commit"))?;
-            Ok::<bool, PersistenceError>(retained)
+            Ok::<(bool, Vec<sutra_persistence::stores::TaskTransition>), PersistenceError>((
+                retained,
+                task_transitions,
+            ))
         };
-        let retained = commit_riding_out_outage("terminal step commit", attempt).await;
-        let gate_failure = self.settle_attempts(gate, &retained);
-        self.after_enqueue(deployment, &entries, reserved, retained.is_ok())
+        let committed = commit_riding_out_outage("terminal step commit", attempt).await;
+        let gate_failure = self.settle_attempts(gate, &committed);
+        self.after_enqueue(deployment, &entries, reserved, committed.is_ok())
             .await;
-        if let (Err(_), Some(d)) = (&retained, gate_failure) {
+        if let (Err(_), Some(d)) = (&committed, gate_failure) {
             return Err(d);
         }
-        let retained = retained.map_err(|e| persistence_diag("terminal step failed", &e))?;
+        let (retained, task_transitions) =
+            committed.map_err(|e| persistence_diag("terminal step failed", &e))?;
+        // SF03-E: TASK_COMPLETED for the flip + TASK_CANCELLED per swept task.
+        let task_entries: Vec<crate::task_audit::TaskAuditEntry> = task_transitions
+            .iter()
+            .map(crate::task_audit::transition_entry)
+            .collect();
+        if let Err(e) = crate::task_audit::emit_task_audit(
+            &self.pool,
+            self.audit.as_ref(),
+            &dep,
+            instance,
+            task_entries,
+        )
+        .await
+        {
+            warn!(
+                instance_id,
+                deployment = deployment.value(),
+                error = %e,
+                "TASK_* audit projection failed after the terminal commit; task state is \
+                 authoritative and unaffected"
+            );
+        }
         info!(
             instance_id,
             deployment = deployment.value(),
@@ -1039,6 +1120,190 @@ impl InstanceBridge for PersistenceBridge {
              aliases retired + outbox enqueued)"
         );
         Ok(())
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl InstanceBridge for PersistenceBridge {
+    /// `commit_complete` deletes the instance's `channel_instance` row in its own transaction.
+    fn terminal_commit_releases_admission(&self) -> bool {
+        true
+    }
+
+    async fn commit_park(
+        &self,
+        deployment: &sutra_executor::DeploymentId,
+        instance_id: &str,
+        snapshot: &SuspendedInstance,
+        aliases: &[AliasRecord],
+        timer_waits: &[TimerWaitRecord],
+        emissions: &[OutboxEmission],
+    ) -> Result<(), Diagnostic> {
+        let dep = persist_dep(deployment)?;
+        let instance = parse_instance(instance_id)?;
+        let mut step = StepWrite {
+            deployment: dep.clone(),
+            instance_id: instance,
+            snapshot: self.encode_snapshot(snapshot, instance_id)?,
+            waits: snapshot
+                .waiting_nodes
+                .iter()
+                .map(|node| StepWait {
+                    node_id: node.clone(),
+                    process_id: snapshot.process_id.clone(),
+                    correlation_key: None,
+                })
+                .collect(),
+            resolved_waits: Vec::new(),
+            aliases: aliases
+                .iter()
+                .map(|a| StepAlias {
+                    alias_name: a.name.clone(),
+                    alias_value: a.value.clone(),
+                    unique: a.unique,
+                })
+                .collect(),
+            subjects: self.blind_subjects(snapshot)?,
+            outbox: outbox_entries(&dep, emissions)?,
+            // Structurally empty on an initial park (a call's first failure needs a later
+            // timeout/poison), but derived uniformly: the marked set IS the withdrawal set.
+            withdrawn_call_nodes: snapshot.retry_backoff.keys().cloned().collect(),
+            inbox_seen: self.pending_for(&dep),
+            tasks: self.step_task_writes(snapshot, instance, &[])?,
+        };
+        let timers = step_timer_waits(timer_waits, &snapshot.process_id)?;
+        let reserved = self.reserve_local(&mut step.outbox);
+        // NO claim, and nothing to release: a park is the FIRST persist of a NEW instance
+        // (the dispatcher's park arm is the sole caller, with an id minted microseconds ago
+        // on this actor thread). Until this transaction commits there is no row, no alias
+        // and no timer pointing at the instance, so no other replica can name it — a fresh
+        // instance is unreachable, which is a stronger guarantee than a claim. Ownership
+        // only becomes meaningful from the first RESUME onwards, which is where the claim
+        // is taken and `commit_repark` hands it back.
+        let gate = self.audit_gate();
+        let committed = commit_riding_out_outage("park step commit", || {
+            commit_step_with_timers_releasing_retiring_gated(
+                &self.pool,
+                &step,
+                &timers,
+                None,
+                &[],
+                &gate,
+            )
+        })
+        .await;
+        let gate_failure = self.settle_attempts(gate, &committed);
+        self.after_enqueue(deployment, &step.outbox, reserved, committed.is_ok())
+            .await;
+        if let (Err(_), Some(d)) = (&committed, gate_failure) {
+            return Err(d);
+        }
+        let outcome = committed.map_err(|e| persistence_diag("park step commit failed", &e))?;
+        crate::task_audit::emit_step_task_audit(
+            &self.pool,
+            self.audit.as_ref(),
+            &dep,
+            instance,
+            &outcome,
+        )
+        .await;
+        info!(
+            instance_id,
+            deployment = deployment.value(),
+            waiting = ?snapshot.waiting_nodes,
+            timers = timer_waits.len(),
+            emissions = emissions.len(),
+            "instance parked (snapshot + waits + timers + aliases + outbox in one step)"
+        );
+        Ok(())
+    }
+
+    async fn load(
+        &self,
+        deployment: &sutra_executor::DeploymentId,
+        instance_id: &str,
+    ) -> Result<Option<SuspendedInstance>, Diagnostic> {
+        let dep = persist_dep(deployment)?;
+        let instance = parse_instance(instance_id)?;
+        let row = self
+            .instances
+            .load(&dep, instance)
+            .await
+            .map_err(|e| persistence_diag("instance load failed", &e))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        // Decrypt at-rest values when the snapshot self-describes a keyId (fail-closed on a missing
+        // provider). The keyId itself is carried forward so a re-park re-encrypts under the same
+        // migration-stable anchor even though the resume path has no channel binding.
+        let raw = RawSnapshot::parse(&row.serialised).map_err(decode_diag)?;
+        let key_id = raw.key_id().unwrap_or_default().to_owned();
+        let decoded = decode_raw_snapshot(self.key_provider.as_deref(), &raw, instance_id)?;
+        Ok(Some(SuspendedInstance {
+            process_id: decoded.process_id().to_string(),
+            deployment_id: decoded.deployment_id().to_string(),
+            status: decoded.status().to_string(),
+            suspended: decoded.is_suspended(),
+            completed_nodes: decoded.completed_nodes().to_vec(),
+            variables: decoded
+                .variables()
+                .iter()
+                .map(|(k, v)| (k.clone(), snapshot_values::to_feel(v)))
+                .collect(),
+            sensitive: decoded.sensitive().to_vec(),
+            waiting_nodes: decoded.waiting_nodes().to_vec(),
+            start_node: decoded.start_node().to_string(),
+            coverage: decoded.coverage().clone(),
+            retry_attempts: decoded.retry_attempts().clone(),
+            retry_backoff: decoded.retry_backoff().clone(),
+            audit_seq: decoded.audit_seq(),
+            activation_seq: decoded.activation_seq(),
+            wait_activity: decoded.wait_activity().clone(),
+            key_id,
+            // Recomputed fresh at each re-park (persisted_variables) — not needed on load.
+            encrypt_names: Vec::new(),
+            subjects: Vec::new(),
+            // A persisted instance's tasks already exist as rows — nothing to hand off.
+            pending_tasks: Vec::new(),
+        }))
+    }
+
+    async fn find_live_alias(
+        &self,
+        deployment: &sutra_executor::DeploymentId,
+        name: &str,
+        value: &str,
+    ) -> Result<Option<String>, Diagnostic> {
+        let dep = persist_dep(deployment)?;
+        let store = sutra_persistence::stores::PgAliasStore::new(self.pool.clone());
+        let owner = sutra_persistence::stores::AliasStore::find_live(&store, &dep, name, value)
+            .await
+            .map_err(|e| persistence_diag("alias findLive failed", &e))?;
+        Ok(owner.map(|u| u.to_string()))
+    }
+
+    async fn alias_ended(
+        &self,
+        deployment: &sutra_executor::DeploymentId,
+        name: &str,
+        value: &str,
+    ) -> Result<bool, Diagnostic> {
+        let dep = persist_dep(deployment)?;
+        let store = sutra_persistence::stores::PgAliasStore::new(self.pool.clone());
+        store
+            .owned_only_by_ended(&dep, name, value)
+            .await
+            .map_err(|e| persistence_diag("alias ended lookup failed", &e))
+    }
+
+    async fn commit_complete(
+        &self,
+        deployment: &sutra_executor::DeploymentId,
+        instance_id: &str,
+        emissions: &[OutboxEmission],
+    ) -> Result<(), Diagnostic> {
+        self.terminal_step(deployment, instance_id, emissions, None)
+            .await
     }
 
     async fn commit_repark(
@@ -1075,81 +1340,90 @@ impl InstanceBridge for PersistenceBridge {
         emissions: &[OutboxEmission],
         retired_aliases: &[AliasRecord],
     ) -> Result<(), Diagnostic> {
-        let dep = persist_dep(deployment)?;
         let instance = parse_instance(instance_id)?;
-        let mut step = StepWrite {
-            deployment: dep.clone(),
-            instance_id: instance,
-            snapshot: self.encode_snapshot(snapshot, instance_id)?,
-            waits: snapshot
-                .waiting_nodes
-                .iter()
-                .map(|node| StepWait {
-                    node_id: node.clone(),
-                    process_id: snapshot.process_id.clone(),
-                    correlation_key: None,
-                })
-                .collect(),
-            resolved_waits: satisfied_wait_nodes.to_vec(),
-            aliases: aliases
-                .iter()
-                .map(|a| StepAlias {
-                    alias_name: a.name.clone(),
-                    alias_value: a.value.clone(),
-                    unique: a.unique,
-                })
-                .collect(),
-            subjects: self.blind_subjects(snapshot)?,
-            outbox: outbox_entries(&dep, emissions)?,
-            // The channel-call retry WITHDRAWAL set: every node in a backoff window at this
-            // quiescent point loses its outstanding request rows in the same commit (a
-            // superseded request must neither deliver late nor poison later). Idempotent —
-            // the marked set is authoritative per snapshot, and a re-drive clears its node's
-            // marker BEFORE the fresh emission enqueues.
-            withdrawn_call_nodes: snapshot.retry_backoff.keys().cloned().collect(),
-            inbox_seen: self.pending_for(&dep),
-        };
-        let timers = step_timer_waits(timer_waits, &snapshot.process_id)?;
-        // Re-park = the wait→wait shape of a RESUMED step: the claim taken before rehydrate
-        // is handed back inside this same transaction, so the new frontier and the
-        // hand-back become visible together (and a crash before the commit leaves the claim
-        // for the StuckInstanceScanner rather than a half-advanced instance).
-        // The waits this step resolved lose their correlation keys in the same transaction.
-        let retired: Vec<(String, String)> = retired_aliases
-            .iter()
-            .map(|a| (a.name.clone(), a.value.clone()))
-            .collect();
-        let reserved = self.reserve_local(&mut step.outbox);
-        let gate = self.audit_gate();
-        let committed = commit_riding_out_outage("re-park step commit", || {
-            commit_step_with_timers_releasing_retiring_gated(
-                &self.pool,
-                &step,
-                &timers,
-                Some(&self.claim_owner),
-                &retired,
-                &gate,
-            )
-        })
-        .await;
-        let gate_failure = self.settle_attempts(gate, &committed);
-        self.after_enqueue(deployment, &step.outbox, reserved, committed.is_ok())
-            .await;
-        if let (Err(_), Some(d)) = (&committed, gate_failure) {
-            return Err(d);
-        }
-        committed.map_err(|e| persistence_diag("re-park step commit failed", &e))?;
-        info!(
+        let task_writes = self.step_task_writes(snapshot, instance, satisfied_wait_nodes)?;
+        self.repark_commit(
+            deployment,
             instance_id,
-            deployment = deployment.value(),
-            satisfied = ?satisfied_wait_nodes,
-            retired_aliases = retired.len(),
-            waiting = ?snapshot.waiting_nodes,
-            timers = timer_waits.len(),
-            emissions = emissions.len(),
-            "instance re-parked at a new frontier"
-        );
-        Ok(())
+            snapshot,
+            satisfied_wait_nodes,
+            aliases,
+            timer_waits,
+            emissions,
+            retired_aliases,
+            task_writes,
+        )
+        .await
+    }
+
+    async fn commit_task_complete(
+        &self,
+        deployment: &sutra_executor::DeploymentId,
+        instance_id: &str,
+        task_id: &str,
+        expected_version: Option<i32>,
+        actor: Option<&str>,
+        snapshot: &SuspendedInstance,
+        satisfied_wait_nodes: &[String],
+        aliases: &[AliasRecord],
+        timer_waits: &[TimerWaitRecord],
+        emissions: &[OutboxEmission],
+    ) -> Result<(), Diagnostic> {
+        let instance = parse_instance(instance_id)?;
+        let task_uuid = Uuid::parse_str(task_id).map_err(|e| {
+            Diagnostic::error(
+                channel_codes::RUNTIME_UNEXPECTED,
+                format!("task-complete carries unparseable task_id '{task_id}': {e}"),
+            )
+        })?;
+        // The Complete write leads: the guarded transition flips the task inside THIS commit,
+        // so status and flow advance are one transaction (HT14). A guard miss (terminal task,
+        // stale version) fails the whole step — the token never advances on a task that did
+        // not actually complete (HT07).
+        let mut task_writes = vec![StepTaskWrite::Complete {
+            task_id: task_uuid,
+            expected_version,
+            actor: actor.map(str::to_string),
+        }];
+        task_writes.extend(self.step_task_writes(snapshot, instance, satisfied_wait_nodes)?);
+        self.repark_commit(
+            deployment,
+            instance_id,
+            snapshot,
+            satisfied_wait_nodes,
+            aliases,
+            timer_waits,
+            emissions,
+            &[],
+            task_writes,
+        )
+        .await
+    }
+
+    async fn commit_task_complete_terminal(
+        &self,
+        deployment: &sutra_executor::DeploymentId,
+        instance_id: &str,
+        task_id: &str,
+        expected_version: Option<i32>,
+        actor: Option<&str>,
+        emissions: &[OutboxEmission],
+    ) -> Result<(), Diagnostic> {
+        let task_uuid = Uuid::parse_str(task_id).map_err(|e| {
+            Diagnostic::error(
+                channel_codes::RUNTIME_UNEXPECTED,
+                format!("task-complete carries unparseable task_id '{task_id}': {e}"),
+            )
+        })?;
+        // The terminal step with the task flip inside it: retain-or-delete + wait/alias
+        // resolution + open-task sweep + the guarded COMPLETED transition — one commit.
+        self.terminal_step(
+            deployment,
+            instance_id,
+            emissions,
+            Some((task_uuid, expected_version, actor.map(str::to_string))),
+        )
+        .await
     }
 
     async fn claim_instance(
@@ -1214,7 +1488,7 @@ impl InstanceBridge for PersistenceBridge {
             // same instance (which would overwrite FAILED with a fresh SUSPENDED snapshot).
             let Some(row) = PgInstanceStore::load_for_update(&mut tx, &dep, instance).await? else {
                 // Raced with a delete/cancel — there is no instance left to mark.
-                return Ok(false);
+                return Ok((false, Vec::new()));
             };
             let serialised = InstanceSnapshot::mark_failed(&row.serialised, failure_code, detail)
                 .map_err(PersistenceError::InvalidArgument)?;
@@ -1238,18 +1512,51 @@ impl InstanceBridge for PersistenceBridge {
             .await
             .map_err(PersistenceError::db("failed-step wait resolveAll"))?;
             PgInflightChainStore::clear_in(&mut tx, &dep, instance).await?;
+            let task_transitions = PgHumanTaskStore::cancel_open_for_instance_in(
+                &mut tx,
+                &dep,
+                instance,
+                "INSTANCE_FAILED",
+            )
+            .await?;
             gate.before_commit(&mut tx).await?;
             tx.commit()
                 .await
                 .map_err(PersistenceError::db("failed step commit"))?;
-            Ok::<bool, PersistenceError>(true)
+            Ok::<(bool, Vec<sutra_persistence::stores::TaskTransition>), PersistenceError>((
+                true,
+                task_transitions,
+            ))
         }
         .await;
         let gate_failure = self.settle_attempts(gate, &marked);
         if let (Err(_), Some(d)) = (&marked, gate_failure) {
             return Err(d);
         }
-        let marked = marked.map_err(|e| persistence_diag("failed-state commit failed", &e))?;
+        let (marked, task_transitions) =
+            marked.map_err(|e| persistence_diag("failed-state commit failed", &e))?;
+        // SF03-E: TASK_CANCELLED per swept task (reason INSTANCE_FAILED rides the row).
+        let task_entries: Vec<crate::task_audit::TaskAuditEntry> = task_transitions
+            .iter()
+            .map(crate::task_audit::transition_entry)
+            .collect();
+        if let Err(e) = crate::task_audit::emit_task_audit(
+            &self.pool,
+            self.audit.as_ref(),
+            &dep,
+            instance,
+            task_entries,
+        )
+        .await
+        {
+            warn!(
+                instance_id,
+                deployment = deployment.value(),
+                error = %e,
+                "TASK_* audit projection failed after the FAILED commit; task state is \
+                 authoritative and unaffected"
+            );
+        }
         if marked {
             warn!(
                 instance_id,
@@ -1669,6 +1976,7 @@ mod audit_durability_tests {
             at: "2026-11-24T00:00:00Z".into(),
             event_type: "INSTANCE_COMPLETED".into(),
             node_id: None,
+            activity_instance_id: None,
             diagnostic_code: None,
             diagnostic_json: None,
             payload_json: "{}".into(),
@@ -1816,7 +2124,7 @@ mod audit_durability_docker {
             .await
             .expect("admin pool");
         let db = format!("durability_it_{}", DB_SEQ.fetch_add(1, Ordering::SeqCst));
-        sqlx::query(&format!("CREATE DATABASE {db}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
             .execute(&admin)
             .await
             .expect("create database");
@@ -1881,6 +2189,7 @@ mod audit_durability_docker {
                 at: "2026-11-24T00:00:00Z".into(),
                 event_type: event_type.into(),
                 node_id: Some(tag.to_string()),
+                activity_instance_id: None,
                 diagnostic_code: None,
                 diagnostic_json: None,
                 payload_json: "{}".into(),

@@ -183,7 +183,7 @@ impl LlmJobStore {
              RETURNING {COLUMNS}"
         );
         let mut tx = self.begin(deployment).await?;
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(deployment)
             .bind(&self.owner)
             .bind(seconds(self.lease))
@@ -210,7 +210,7 @@ impl LlmJobStore {
              RETURNING {COLUMNS}"
         );
         let mut tx = self.begin(deployment).await?;
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(deployment)
             .bind(provider)
             .bind(provider_job_id)
@@ -254,7 +254,7 @@ impl LlmJobStore {
              AND claim_owner = $4"
         );
         let mut tx = self.begin(&job.deployment).await?;
-        let mut query = sqlx::query(&sql)
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&job.deployment)
             .bind(&job.provider)
             .bind(&job.provider_job_id)

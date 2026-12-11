@@ -67,6 +67,19 @@ pub struct SuspendedInstance {
     /// sink's `(deployment_id, instance_id, seq)` uniqueness intact across suspend/resume and
     /// engine restart. `0` when no audit listener is wired (nothing emits).
     pub audit_seq: u32,
+    /// The per-instance monotonic ACTIVATION high-water at suspend
+    /// (`sutra.activationSeq`) — the count of `activity_instance_id`s minted so far
+    /// (`<instance_id>:<seq>`, the SF02 execution-identity ADR). Persisted so a resume
+    /// seeds the executor's counter back and activity identity stays unique across
+    /// suspend/resume and engine restart. `0` for a snapshot written before activity
+    /// identity existed (the resume then starts the counter at 0 — ids from the old
+    /// format never carried the field, so nothing collides).
+    pub activation_seq: u64,
+    /// Per parked wait node, the `activity_instance_id` it parked under
+    /// (`sutra.waitAct.<nodeId>`). Lets a resume report the SAME activity on `NODE_LEFT`
+    /// and, later, fence a late relay to the activity that actually waited. Empty for a
+    /// snapshot written before activity identity existed.
+    pub wait_activity: BTreeMap<String, String>,
     /// The migration-stable crypto anchor (`sutra.keyId`): the tenant label whose
     /// DEK the snapshot's `sutra.enc.` values are encrypted under. Empty ⇒ no encryption for this
     /// instance (no cipher configured, or nothing in `encrypt_names`). Consumed at PARK time only;
@@ -81,6 +94,42 @@ pub struct SuspendedInstance {
     /// and records it in `subject_index` atomically with the snapshot, so the instance is enumerable
     /// for disclosure/erasure with no cleartext PII. Empty ⇒ no subject keys / blind-indexing off.
     pub subjects: Vec<(String, String)>,
+    /// Managed human tasks this snapshot's park creates (SF03-A, `docs/SF03-HUMAN-TASK-ADR.md`).
+    /// IN-MEMORY HAND-OFF ONLY: the executor fills it at the quiescent point, the bridge turns it
+    /// into `human_task` rows inside the SAME step commit, and it is NEVER serialised into the
+    /// snapshot bytes — after the commit the durable row is the authority. Always empty on a
+    /// `load`ed snapshot (a persisted instance's tasks already exist as rows).
+    pub pending_tasks: Vec<PendingHumanTask>,
+}
+
+/// One managed human task the executor resolved at a `userTask` park (SF03-A). Every field is
+/// already FEEL-evaluated against the instance variables — the persistence layer stores literals.
+/// `tenant`/`process_version` are stamped by the dispatcher from the channel binding's package
+/// labels immediately before the commit (the executor never sees package labels).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingHumanTask {
+    /// The parked node (`activity_definition_key`).
+    pub node_id: String,
+    /// BPMN `name` attribute (may be empty).
+    pub name: String,
+    /// `<instance_id>:<activation_seq>` minted when the node activated — the HT17/HT18 fence.
+    pub activity_instance_id: String,
+    /// Resolved single assignee, when the `<q:task assignee=…>` binding produced one.
+    pub assignee: Option<String>,
+    /// Resolved candidate users (`<q:task candidateUsers=…>`).
+    pub candidate_users: Vec<String>,
+    /// Resolved candidate groups (`<q:task candidateGroups=…>`).
+    pub candidate_groups: Vec<String>,
+    /// 0–100 (default 50).
+    pub priority: i32,
+    /// RFC 3339 due instant, when bound.
+    pub due_date: Option<String>,
+    /// RFC 3339 follow-up instant, when bound.
+    pub follow_up_date: Option<String>,
+    /// Package `tenant` label — stamped by the dispatcher.
+    pub tenant: String,
+    /// Package `version` label — stamped by the dispatcher.
+    pub process_version: String,
 }
 
 /// The persisted `sutra.status` value of an instance a fatal step killed. This crate stays
@@ -384,6 +433,77 @@ pub trait InstanceBridge {
         timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
     ) -> Result<(), Diagnostic>;
+
+    /// Task-completion resume (SF03-A/B): the managed-task API's complete path. Identical to
+    /// [`Self::commit_repark`] except the step ALSO flips `task_id` to COMPLETED inside the
+    /// same transaction — task status and flow advance commit or roll back together, so a
+    /// completed task can never exist without its resume (HT14), and a repeated complete
+    /// finds a terminal row and fails the step (HT07). `expected_version` is the caller's
+    /// optimistic-concurrency token; `actor` lands in the task history.
+    ///
+    /// The default fails closed: a bridge without durable task storage cannot honour the
+    /// atomicity contract and must not pretend to.
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_task_complete(
+        &self,
+        deployment: &DeploymentId,
+        instance_id: &str,
+        task_id: &str,
+        expected_version: Option<i32>,
+        actor: Option<&str>,
+        snapshot: &SuspendedInstance,
+        satisfied_wait_nodes: &[String],
+        aliases: &[AliasRecord],
+        timer_waits: &[TimerWaitRecord],
+        emissions: &[OutboxEmission],
+    ) -> Result<(), Diagnostic> {
+        let _ = (
+            deployment,
+            instance_id,
+            task_id,
+            expected_version,
+            actor,
+            snapshot,
+            satisfied_wait_nodes,
+            aliases,
+            timer_waits,
+            emissions,
+        );
+        Err(Diagnostic::error(
+            crate::codes::RUNTIME_UNEXPECTED,
+            "managed human-task completion requires a bridge with durable task storage",
+        ))
+    }
+
+    /// Task-completion resume that runs the instance to a TERMINAL point: identical to
+    /// [`Self::commit_task_complete`]'s atomicity contract but the step is the terminal
+    /// commit (retain-or-delete + resolve waits + retire aliases + emissions) with the task
+    /// flip inside the same transaction (HT14/HT15). A guard miss on the task fails the
+    /// whole step — the instance never completes on a task that did not actually complete.
+    ///
+    /// The default fails closed, like [`Self::commit_task_complete`].
+    async fn commit_task_complete_terminal(
+        &self,
+        deployment: &DeploymentId,
+        instance_id: &str,
+        task_id: &str,
+        expected_version: Option<i32>,
+        actor: Option<&str>,
+        emissions: &[OutboxEmission],
+    ) -> Result<(), Diagnostic> {
+        let _ = (
+            deployment,
+            instance_id,
+            task_id,
+            expected_version,
+            actor,
+            emissions,
+        );
+        Err(Diagnostic::error(
+            crate::codes::RUNTIME_UNEXPECTED,
+            "managed human-task completion requires a bridge with durable task storage",
+        ))
+    }
 
     /// [`Self::commit_repark`] that additionally RETIRES `retired_aliases` in the same
     /// transaction — the correlation keys of the waits this step resolved, so a late relay for

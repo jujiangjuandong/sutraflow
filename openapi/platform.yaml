@@ -910,6 +910,247 @@ paths:
         "422": { description: Not replayable — no payload/routing keys were captured., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "500": { description: The engine rejected the redrive (its diagnostic is returned)., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { $ref: "#/components/responses/AdminUnconfigured" }
+  # ---- Managed human-task API (SF03-B/C) -------------------------------------
+  # Deployment-scoped; per-task authorization (tenant + assignee/candidate), NOT the
+  # admin role. Identity comes only from the verified bearer token's claims.
+  /deployments/{deployment}/tasks:
+    get:
+      tags: [tasks]
+      summary: List tasks (todo|done|all; view=mine|candidates; paged).
+      operationId: listTasks
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [todo, done, all] } }
+        - { name: view, in: query, schema: { type: string, enum: [mine, candidates] } }
+        - { name: node_id, in: query, schema: { type: string } }
+        - { name: instance_id, in: query, schema: { type: string, format: uuid } }
+        - { name: name_contains, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200": { description: A page of tasks., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "503": { $ref: "#/components/responses/AdminUnconfigured" }
+  /deployments/{deployment}/tasks/{task_id}:
+    get:
+      tags: [tasks]
+      summary: Get one task.
+      operationId: getTask
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: The task., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "404": { description: No such task in the caller's tenant., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /deployments/{deployment}/tasks/{task_id}/claim:
+    post:
+      tags: [tasks]
+      summary: Claim an open/assigned task (eligible candidates only; one winner).
+      operationId: claimTask
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: The claimed task., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "403": { description: Caller is not an eligible candidate., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: No such task in the caller's tenant., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: Illegal source state or stale version — exactly one concurrent claim wins., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /deployments/{deployment}/tasks/{task_id}/unclaim:
+    post:
+      tags: [tasks]
+      summary: Release a claimed task back to OPEN.
+      operationId: unclaimTask
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: The released task., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "403": { description: Only the current assignee., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: Illegal source state., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /deployments/{deployment}/tasks/{task_id}/assign:
+    post:
+      tags: [tasks]
+      summary: Assign (or transfer) the task; a processor transfer keeps the previous assignee as owner.
+      operationId: assignTask
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [assignee], properties: { assignee: { type: string } } } } }
+      responses:
+        "200": { description: The assigned task., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "403": { description: Not the current processor / eligible candidate., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: Illegal source state., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /deployments/{deployment}/tasks/{task_id}/delegate:
+    post:
+      tags: [tasks]
+      summary: Delegate the task to another user (owner = current assignee).
+      operationId: delegateTask
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [assignee], properties: { assignee: { type: string } } } } }
+      responses:
+        "200": { description: The delegated task., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "403": { description: Only the current assignee., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: Illegal source state., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /deployments/{deployment}/tasks/{task_id}/resolve:
+    post:
+      tags: [tasks]
+      summary: Resolve a delegation — the task returns to its owner.
+      operationId: resolveTask
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: The resolved task., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "403": { description: Only the current assignee., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: Illegal source state., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /deployments/{deployment}/tasks/{task_id}/complete:
+    post:
+      tags: [tasks]
+      summary: Complete the task and resume the instance — one atomic commit.
+      description: >
+        The task flip to COMPLETED and the flow resume are a SINGLE step commit: a
+        completed task can never exist without its resume, and a repeated complete finds
+        a terminal row and fails closed. Only the current assignee may complete.
+      operationId: completeTask
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content: { application/json: { schema: { type: object, properties: { version: { type: integer, description: Optimistic-concurrency token read with the task. } } } } }
+      responses:
+        "200": { description: The completed task., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "403": { description: Only the current assignee., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: Task terminal/stale, or the instance cannot resume — nothing advanced., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "503": { description: No engine handle — completion cannot resume., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /deployments/{deployment}/tasks/{task_id}/history:
+    get:
+      tags: [tasks]
+      summary: The task's transition history.
+      operationId: taskHistory
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Ordered history rows., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /deployments/{deployment}/tasks/{task_id}/comments:
+    get:
+      tags: [tasks]
+      summary: List the task's comments.
+      operationId: listTaskComments
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Ordered comments., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    post:
+      tags: [tasks]
+      summary: Add a comment (author = token identity, never the body).
+      operationId: addTaskComment
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [body], properties: { body: { type: string } } } } }
+      responses:
+        "201": { description: Comment recorded. }
+        "400": { description: Empty body., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /deployments/{deployment}/tasks/{task_id}/identity-links:
+    get:
+      tags: [tasks]
+      summary: List the task's identity links.
+      operationId: listTaskIdentityLinks
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Ordered identity links., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    post:
+      tags: [tasks]
+      summary: Attach an identity link (USER|GROUP).
+      operationId: addTaskIdentityLink
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [kind, value], properties: { kind: { type: string, enum: [USER, GROUP] }, value: { type: string } } } } }
+      responses:
+        "201": { description: Link recorded. }
+        "400": { description: Bad kind/value., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /deployments/{deployment}/tasks/{task_id}/variables:
+    get:
+      tags: [tasks]
+      summary: Read the task's local variables (isolated from instance variables).
+      operationId: getTaskVariables
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: The variables object., content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    put:
+      tags: [tasks]
+      summary: Replace the task's local variables (open tasks only; atomic).
+      operationId: setTaskVariables
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: deployment, in: path, required: true, schema: { type: string } }
+        - { name: task_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [variables], properties: { variables: { type: object } } } } }
+      responses:
+        "200": { description: The stored variables object., content: { application/json: { schema: { type: object } } } }
+        "400": { description: variables must be a JSON object., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { $ref: "#/components/responses/AdminUnauthorized" }
+        "403": { description: Not the assignee / an eligible candidate., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "404": { description: No such task., content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
 components:
   securitySchemes:
     # OIDC bearer JWT. The engine validates the token against `sutra.admin.oidc.*`

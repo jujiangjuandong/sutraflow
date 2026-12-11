@@ -17,6 +17,7 @@ mod deployment_archive;
 mod deployment_owner;
 mod endpoint_holder;
 mod external_task;
+mod human_task;
 mod inbox;
 mod inflight;
 mod instance;
@@ -50,6 +51,11 @@ pub use endpoint_holder::{
     ENDPOINT_HOLDER_LABEL_MAX, ENDPOINT_HOLDER_OWNER_MAX, ENDPOINT_HOLDER_TRANSPORT_MAX,
 };
 pub use external_task::{ExternalTaskRow, ExternalTaskStore, PgExternalTaskStore};
+pub use human_task::{
+    HumanTaskCommentRow, HumanTaskFilter, HumanTaskHistoryRow, HumanTaskIdentityLinkRow,
+    HumanTaskRow, NewHumanTask, PgHumanTaskStore, TaskOp, TaskTransition, TASK_ASSIGNED,
+    TASK_CANCELLED, TASK_COMPLETED, TASK_EVENT_SEQ_BASE, TASK_OPEN,
+};
 pub use inbox::{InboxSeenState, InboxStore, PgInboxStore};
 pub use inflight::PgInflightChainStore;
 pub use instance::{

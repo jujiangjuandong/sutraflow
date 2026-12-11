@@ -25,7 +25,7 @@ use sutra_channels::{LeaderGate, LiveDeploymentSet};
 use sutra_persistence::snapshot::{InstanceSnapshot, STATUS_COMPLETED, STATUS_TERMINATED};
 use sutra_persistence::stores::{
     AliasStore, AuditEventRecord, InstanceFilter, InstanceStore, InstanceSummary, PgAliasStore,
-    PgAuditEventStore, PgDeadLetterStore, PgInstanceStore, PgWaitStateStore, WaitStateStore,
+    PgAuditEventStore, PgDeadLetterStore, PgInstanceStore, PgWaitStateStore,
     AUDIT_HISTORY_PAGE_DEFAULT, AUDIT_HISTORY_PAGE_MAX, DEAD_LETTER_PAGE_DEFAULT,
     DEAD_LETTER_PAGE_MAX,
 };
@@ -943,7 +943,23 @@ pub async fn serve(config: EngineConfig) -> Result<RunningEngine, Box<dyn std::e
         .merge(crate::external_task::external_task_routes(external_tasks))
         // The OIDC-gated administrative surface (deployments + instances read/control),
         // its own sub-router carrying the bearer-JWT layer so it never loosens the platform routes.
-        .merge(crate::admin::admin_router(state, admin_gate))
+        .merge(crate::admin::admin_router(
+            state.clone(),
+            admin_gate.clone(),
+        ))
+        // The managed human-task API (SF03-B/C): same credentials as /admin/*, per-task
+        // authorization instead of the admin role. Mounted only when the engine pool
+        // exists — a persistence-less engine has no task store to serve.
+        .merge(if state.pool.is_some() {
+            crate::tasks::task_router(
+                state.pool.clone().expect("checked is_some"),
+                state.engine.clone(),
+                crate::tasks::TaskGate::from_admin_gate(&admin_gate),
+                state.audit_spool.clone(),
+            )
+        } else {
+            Router::new()
+        })
         .merge(channel_routes);
 
     let listener = TcpListener::bind(("0.0.0.0", config.http_port)).await?;
@@ -1785,6 +1801,30 @@ pub const PLATFORM_ROUTES: &[(&str, &str)] = &[
     ("GET", "/admin/dead-letters"),
     ("GET", "/admin/dead-letters/{id}"),
     ("POST", "/admin/dead-letters/{id}/replay"),
+    // The managed human-task API (SF03-B/C): deployment-scoped, per-task authorization —
+    // the same credentials as /admin/* but NOT the admin role. Handlers in
+    // [`crate::tasks`]; identity comes only from the verified token's claims.
+    ("GET", "/deployments/{deployment}/tasks"),
+    ("GET", "/deployments/{deployment}/tasks/{task_id}"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/claim"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/unclaim"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/assign"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/delegate"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/resolve"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/complete"),
+    ("GET", "/deployments/{deployment}/tasks/{task_id}/history"),
+    ("GET", "/deployments/{deployment}/tasks/{task_id}/comments"),
+    ("POST", "/deployments/{deployment}/tasks/{task_id}/comments"),
+    (
+        "GET",
+        "/deployments/{deployment}/tasks/{task_id}/identity-links",
+    ),
+    (
+        "POST",
+        "/deployments/{deployment}/tasks/{task_id}/identity-links",
+    ),
+    ("GET", "/deployments/{deployment}/tasks/{task_id}/variables"),
+    ("PUT", "/deployments/{deployment}/tasks/{task_id}/variables"),
 ];
 
 /// The redaction placeholder substituted for every `@sensitive` variable value in the
@@ -2056,22 +2096,17 @@ pub(crate) async fn instance_cancel_response(
         }
     }
 
-    let waits = PgWaitStateStore::new(pool.clone());
-    let aliases = PgAliasStore::new(pool);
-    if let Err(e) = waits.resolve_all(&dep, instance_id).await {
-        return cancel_error(id, "wait resolveAll", &e).into_response();
-    }
-    if let Err(e) = aliases.retire(&dep, instance_id).await {
-        return cancel_error(id, "alias retire", &e).into_response();
-    }
-    if state.instance_retention.is_zero() {
-        // `sutra.instance.retention=PT0S` — the operator asked for no history at all.
-        if let Err(e) = store.delete(&dep, instance_id).await {
-            return cancel_error(id, "instance delete", &e).into_response();
-        }
+    // The terminal re-stamp is computed up front (pure key-patch of the stored bytes); the
+    // whole cancel tail then commits as ONE deployment-scoped transaction: waits resolved,
+    // aliases retired, instance re-stamped/deleted, and every still-open managed human
+    // task cancelled (HT15 — no open task may outlive the instance that created it).
+    // Previously these were separate store calls, leaving windows where a cancelled
+    // instance still showed live waits and tasks.
+    let terminal = if state.instance_retention.is_zero() {
+        None
     } else {
-        let terminal = match InstanceSnapshot::mark_terminal(&serialised, STATUS_TERMINATED) {
-            Ok(bytes) => bytes,
+        match InstanceSnapshot::mark_terminal(&serialised, STATUS_TERMINATED) {
+            Ok(bytes) => Some(bytes),
             Err(e) => {
                 warn!(instance_id = %id, error = %e, "terminal re-stamp failed during cancel");
                 return (
@@ -2082,10 +2117,88 @@ pub(crate) async fn instance_cancel_response(
                 )
                     .into_response();
             }
-        };
-        if let Err(e) = store.mark_terminal(&dep, instance_id, &terminal).await {
-            return cancel_error(id, "instance markTerminal", &e).into_response();
         }
+    };
+    let cancelled_tasks = async {
+        let mut tx = sutra_persistence::scope::begin_deployment_tx(&pool, &dep).await?;
+        sqlx::query(
+            "UPDATE waiting_event SET status = 'RESOLVED', resolved_at = \
+                 CURRENT_TIMESTAMP WHERE deployment_id = $1 AND instance_id = $2 AND \
+                 status = 'WAITING'",
+        )
+        .bind(dep.as_str())
+        .bind(instance_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(sutra_persistence::PersistenceError::db(
+            "cancel wait resolveAll",
+        ))?;
+        sqlx::query(
+            "UPDATE alias_index SET live = FALSE WHERE deployment_id = $1 AND \
+                 instance_id = $2 AND live = TRUE",
+        )
+        .bind(dep.as_str())
+        .bind(instance_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(sutra_persistence::PersistenceError::db(
+            "cancel alias retire",
+        ))?;
+        match &terminal {
+            None => {
+                sqlx::query(
+                    "DELETE FROM instance_state WHERE deployment_id = $1 AND instance_id = $2",
+                )
+                .bind(dep.as_str())
+                .bind(instance_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(sutra_persistence::PersistenceError::db(
+                    "cancel instance delete",
+                ))?;
+            }
+            Some(bytes) => {
+                PgInstanceStore::mark_terminal_in(&mut tx, &dep, instance_id, bytes).await?;
+            }
+        }
+        let swept = sutra_persistence::stores::PgHumanTaskStore::cancel_open_for_instance_in(
+            &mut tx,
+            &dep,
+            instance_id,
+            "INSTANCE_CANCELLED",
+        )
+        .await?;
+        tx.commit()
+            .await
+            .map_err(sutra_persistence::PersistenceError::db("cancel commit"))?;
+        Ok::<_, sutra_persistence::PersistenceError>(swept)
+    }
+    .await;
+    let task_transitions = match cancelled_tasks {
+        Ok(t) => t,
+        Err(e) => return cancel_error(id, "cancel commit", &e).into_response(),
+    };
+    // SF03-E: TASK_CANCELLED per swept task (reason INSTANCE_CANCELLED rides the row).
+    let task_entries: Vec<crate::task_audit::TaskAuditEntry> = task_transitions
+        .iter()
+        .map(crate::task_audit::transition_entry)
+        .collect();
+    if let Err(e) = crate::task_audit::emit_task_audit(
+        &pool,
+        state.audit_spool.as_ref(),
+        &dep,
+        instance_id,
+        task_entries,
+    )
+    .await
+    {
+        warn!(
+            instance_id = %id,
+            deployment = dep.as_str(),
+            error = %e,
+            "TASK_* audit projection failed after the cancel commit; task state is \
+             authoritative and unaffected"
+        );
     }
     info!(
         instance_id = %id,
@@ -2280,6 +2393,7 @@ pub(crate) async fn spool_engine_audit_event(
             .unwrap_or_default(),
         event_type: row.event_type.clone(),
         node_id: row.node_id.clone(),
+        activity_instance_id: None,
         diagnostic_code: row.diagnostic_code.clone(),
         diagnostic_json: row.diagnostic_json.clone(),
         payload_json: row.payload_json.clone(),
@@ -2688,6 +2802,7 @@ async fn migrate_one(
         at: time::OffsetDateTime::now_utc(),
         event_type: "SUTRA.INSTANCE_MIGRATED".to_owned(),
         node_id: None,
+        activity_instance_id: None,
         diagnostic_code: None,
         // Metadata only — node ids, process ids and deployment ids, never a variable value.
         diagnostic_json: Some(
@@ -3219,6 +3334,7 @@ fn audit_event_json(record: &AuditEventRecord) -> serde_json::Value {
         "at": record.at.format(rfc3339).unwrap_or_default(),
         "eventType": record.event_type,
         "nodeId": record.node_id,
+        "activityInstanceId": record.activity_instance_id,
         "diagnosticCode": record.diagnostic_code,
         "diagnostic": record.diagnostic_json.as_deref().map(as_json),
         "payload": as_json(&record.payload_json),
@@ -4165,6 +4281,7 @@ pub(crate) async fn subject_erase_response(
             at: time::OffsetDateTime::now_utc(),
             event_type: "SUTRA.SUBJECT_ERASED".to_string(),
             node_id: None,
+            activity_instance_id: None,
             diagnostic_code: None,
             diagnostic_json: Some(
                 serde_json::json!({
@@ -4529,6 +4646,7 @@ mod tests {
             at: time::OffsetDateTime::UNIX_EPOCH,
             event_type: "NODE_LEFT".to_owned(),
             node_id: Some("Approve".to_owned()),
+            activity_instance_id: Some("inst-1:7".to_owned()),
             diagnostic_code: Some("SUTRA.RUNTIME.TASK.UNCAUGHT".to_owned()),
             diagnostic_json: Some("{\"message\":\"boom\"}".to_owned()),
             payload_json: "{\"amount\":42}".to_owned(),
@@ -4561,6 +4679,7 @@ mod tests {
             at: time::OffsetDateTime::UNIX_EPOCH,
             event_type: "NODE_ENTERED".to_owned(),
             node_id: None,
+            activity_instance_id: None,
             diagnostic_code: None,
             diagnostic_json: None,
             payload_json: "{}".to_owned(),
@@ -4631,7 +4750,7 @@ mod tests {
                 "retention_it_{}",
                 DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             );
-            sqlx::query(&format!("CREATE DATABASE {db}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
                 .execute(&admin)
                 .await
                 .expect("create database");
@@ -4710,7 +4829,7 @@ mod tests {
                 "retention_audit_{}",
                 DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             );
-            sqlx::query(&format!("CREATE DATABASE {db}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
                 .execute(&admin)
                 .await
                 .expect("create database");
@@ -4780,7 +4899,7 @@ mod tests {
                 "retention_engine_{}",
                 DB_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             );
-            sqlx::query(&format!("CREATE DATABASE {db}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
                 .execute(&admin)
                 .await
                 .expect("create database");
@@ -4865,6 +4984,7 @@ mod tests {
                 at: time::OffsetDateTime::now_utc(),
                 event_type: "SUTRA.INSTANCE_MIGRATED".to_owned(),
                 node_id: None,
+                activity_instance_id: None,
                 diagnostic_code: None,
                 diagnostic_json: Some("{}".to_owned()),
                 payload_json: "{}".to_owned(),
@@ -4909,6 +5029,7 @@ mod tests {
                     at: time::OffsetDateTime::now_utc() - time::Duration::seconds(age_s),
                     event_type: "NODE_LEFT".to_owned(),
                     node_id: None,
+                    activity_instance_id: None,
                     diagnostic_code: None,
                     diagnostic_json: None,
                     payload_json: payload,
@@ -5296,6 +5417,7 @@ mod tests {
                         at: time::OffsetDateTime::now_utc(),
                         event_type: "NODE_ENTERED".to_owned(),
                         node_id: Some(format!("N{seq}")),
+                        activity_instance_id: None,
                         diagnostic_code: None,
                         diagnostic_json: None,
                         payload_json: format!("{{\"step\":{seq}}}"),
@@ -5404,6 +5526,7 @@ mod tests {
                     at: time::OffsetDateTime::now_utc(),
                     event_type: "INSTANCE_COMPLETED".to_owned(),
                     node_id: None,
+                    activity_instance_id: None,
                     diagnostic_code: None,
                     diagnostic_json: None,
                     payload_json: "{}".to_owned(),
@@ -5529,6 +5652,7 @@ mod tests {
                     at: time::OffsetDateTime::now_utc(),
                     event_type: event_type.to_owned(),
                     node_id: None,
+                    activity_instance_id: None,
                     diagnostic_code: None,
                     diagnostic_json: None,
                     payload_json: payload,

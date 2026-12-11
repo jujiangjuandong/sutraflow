@@ -193,10 +193,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The async handshake for the AMQP 1.0 transport's native TLS, on that same ring provider.
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 # RS256 JWT signing for the GCP service-account OAuth2 jwt-bearer flow, and admin-JWT
-# verification. v10 requires the crypto provider to be chosen EXPLICITLY (v9 linked `ring`
-# implicitly): `rust_crypto` keeps the tree pure-Rust — no aws-lc-rs C toolchain, no openssl.
-# The 9 → 10 bump closes CVE-2026-25537 (type confusion → authorization bypass).
-jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto", "use_pem"] }
+# verification. `rust_crypto` keeps the tree pure-Rust — no aws-lc-rs C toolchain, no openssl.
+# v10 closed CVE-2026-25537 (type confusion → authorization bypass); v12 moves the RSA backend
+# to rsa 0.10, which is also the fix for the rsa 0.9 Marvin timing advisory (RUSTSEC-2023-0071).
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 # Broker/database containers for the Rust integration suites (dev-dependency only).
 testcontainers = { version = "0.27", features = ["blocking"] }
 testcontainers-modules = { version = "0.15", features = ["postgres", "kafka"] }

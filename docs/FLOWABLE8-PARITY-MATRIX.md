@@ -1,7 +1,10 @@
-# Flowable 8 Parity Matrix (SF01)
+# Flowable 8 Parity Matrix (SF01, updated for SF03)
 
 Reference: Flowable `8.0.0` @ `0779d68e5a3385b74d8acb8bc37901ff54513249`.
-Subject: Sutra upstream `v0.9.0` @ `1f6dbb9322691c8a1754f25befe2f37c9aaa0567`.
+Subject: Sutra upstream `v0.9.0` @ `1f6dbb9322691c8a1754f25befe2f37c9aaa0567`;
+SF03 rows updated against branch `agent/sf03-a-human-task-entity` @ `d5050ee`
+(see `docs/SF03-HUMAN-TASK-ADR.md`, `docs/SF03-HT-PROBE-MATRIX.md`;
+PAR-001…011 + HT01–HT24 re-verified live 2026-12-11 on real PostgreSQL 16).
 
 Status legend (exactly one per row — no mixed states):
 SUPPORTED / PARTIAL / MISSING / INCOMPATIBLE / NOT RUN /
@@ -41,19 +44,20 @@ tests/flowable8-parity/evidence).
 | B8 | Concurrent tokens / branch cancel | executor | PARTIAL | cancel on interrupting boundary tested; full matrix NOT RUN |
 | B9 | Deadlock / unjoinable | no explicit detection found | NOT RUN | needs fault-injection tests |
 
-## C. Human Task — highest priority gap
+## C. Human Task — SF03 implemented (was the highest priority gap)
 
-| # | Capability | Flowable 8 | Sutra v0.9.0 | Status |
+| # | Capability | Flowable 8 | Sutra (SF03 branch) | Status |
 |---|---|---|---|---|
-| C0 | Persisted task entity | ACT_RU_TASK full entity | **none** — `UserTask` is a channel wait-state (`model.rs:484`: id/name/channels only); no task table in `sutra-persistence/src/stores/` | **MISSING** |
-| C1 | assignee/owner/candidates/claim/assign/delegate/resolve/transfer | full TaskService | absent | MISSING |
-| C12 | todo/done queries, task history, identity links, priority/due/follow-up, comments, attachments | full | absent | MISSING |
-| C13 | tenant/task permission isolation | identity links + candidate checks | absent (deployment-RLS only) | MISSING |
+| C0 | Persisted task entity | ACT_RU_TASK full entity | `human_task` table (engine DB, V15xx migrations) — task_id, tenant, process_instance/activity_instance/execution ids, definition key, assignee/owner, status, priority, due/follow-up, claimed/completed_at, revision; `<q:task>` BPMN binding (`docs/SF03-HUMAN-TASK-ADR.md`) | SUPPORTED — HT01 |
+| C1 | assignee/owner/candidates/claim/assign/delegate/resolve | full TaskService | claim/unclaim/assign/delegate/resolve/complete + instance-cancel sweep, all in the step-commit transaction; channel `userTask` (`<q:source>`) untouched | SUPPORTED — HT02–HT09, HT15, HT20 |
+| C12 | todo/done queries, task history, identity links, priority/due/follow-up, comments, task variables | full | `GET …/tasks` (status/assignee/candidate/instance filters, paging), `…/history`, `…/comments`, `…/identity-links`, `…/variables`; TASK_* audit events | SUPPORTED — HT10, HT24, HT22 |
+| C13 | tenant/task permission isolation | identity links + candidate checks | `TaskIdentityProvider` SPI (claims-only default, `inventory` pluggable, fail-closed), candidate user+group checks, tenant-scoped queries, deployment RLS | SUPPORTED — HT03, HT05, HT11, HT24 |
 
-Conclusion: upstream userTask = "park until a message arrives on a bound
-channel". A real Human Task engine must be **added** (new store + API +
-executor integration) — it does not require rewriting the executor; see
-ENGINE-GAP-ANALYSIS §C and ROADMAP SF03.
+Not yet at Flowable depth (honest gaps): no standalone task-cancel REST verb
+(cancel arrives via instance cancel / interrupting boundary — HT15/HT16), no
+attachment store, no task due-date scheduler actions, MI-over-userTask still
+fails closed (D9). Evidence: `tests/flowable8-parity/evidence/ht*-*.json`,
+24/24 probes in `docs/SF03-HT-PROBE-MATRIX.md`.
 
 ## D. Multi-instance
 
@@ -131,7 +135,7 @@ ENGINE-GAP-ANALYSIS §C and ROADMAP SF03.
 | K2 | admin surface closed by default; auth-key or OIDC | `/admin/*` → 503 until configured | SUPPORTED | observed at startup |
 | K3 | secrets by reference only | `env:`/`secret:`/`${…}`/vendor schemes; literals rejected at package time | SUPPORTED | rule 6 + package validation |
 | K4 | audit encryption | `data_key` store, envelope encryption, blind index | PARTIAL | source-verified; live encryption NOT RUN |
-| K5 | tenant model beyond deployment label | tenant ≈ package label + RLS; no cross-tenant identity | MISSING | needs Identity Provider SPI (SF03-C) |
+| K5 | tenant model beyond deployment label | `TaskPrincipal.tenant_id` from verified claims + tenant-scoped task queries + deployment RLS; no cross-tenant identity directory | PARTIAL | SF03-C; HT11; full IdP directory still external via `TaskIdentityProvider` SPI |
 | K6 | XXE / expression sandbox / SSRF probes | not verified | NOT RUN | dedicated tests needed (SF08) |
 
 ## L. API & SDK
@@ -139,7 +143,7 @@ ENGINE-GAP-ANALYSIS §C and ROADMAP SF03.
 | # | Capability | Sutra | Status | Evidence |
 |---|---|---|---|---|
 | L1 | engine REST surface | health, deployments (+OpenAPI), instances list/get/cancel, channels, external-tasks fetch-and-lock/complete/failure, admin deployments/instances/history/cancel/migrate/dead-letters/erase | SUPPORTED | server.rs:925-1790 route table |
-| L2 | Task API | none — no task entity | MISSING | §C |
+| L2 | Task API | `GET/POST /deployments/{d}/tasks[/{id}[/claim|unclaim|assign|delegate|resolve|complete|history|comments|identity-links|variables]]` (server.rs:1807-1827) | SUPPORTED | SF03; HT01–HT24 live probes |
 | L3 | Job API | none — `timer_schedule` internal only | MISSING | — |
 | L4 | Rust embedded SDK | `sutra-engine` is a lib (embeddable in principle) | PARTIAL | no formal SDK crate |
 | L5 | OpenAPI coverage | generated per deployment | PARTIAL | no Task/Job surface to describe yet |
@@ -171,7 +175,7 @@ ENGINE-GAP-ANALYSIS §C and ROADMAP SF03.
 | M20 | config & package validation | `sutra lint`, secret-literal rejection, contract checks | SUPPORTED | tier-1 + package validation |
 | M21 | secret lifecycle ops | `env:`/`secret:`/vendor refs; `sutra crypto` KEK-wrap provisioning | PARTIAL | rotation NOT RUN |
 | M22 | deployment-scoped RLS | per-deployment policies; BYPASSRLS startup refusal | SUPPORTED | verified live (K1) |
-| M23 | multi-tenant identity ops | tenant ≈ deployment label; no cross-tenant identity model | MISSING | needs Identity Provider SPI (SF03-C, K5) |
+| M23 | multi-tenant identity ops | `TaskIdentityProvider` SPI + OIDC bearer auth for task routes; claims→principal mapping built-in, external directories pluggable | PARTIAL | SF03-C; HT probes run real RS256 tokens |
 | M24 | alerting / SLO runbooks | none | MISSING | — |
 
 ## N. Long-term
@@ -204,3 +208,16 @@ ACCEPTED_DIVERGENCE 2 · INCOMPATIBLE 0 · BLOCKED 0
 Headline P0: Human Task entity (C0–C13), Multi-instance execution depth —
 `sequential` ignored, no concurrent executions, no MI userTask (D4–D9),
 migration depth (E1), signal/conditional events (F1–F2).
+
+## SF03 delta (2026-12-08, branch `agent/sf03-a-human-task-entity`)
+
+Rows changed since the SF01 baseline above: **C0, C1, C12, C13** MISSING →
+SUPPORTED (24/24 live HT probes, real PostgreSQL 16 + RS256 OIDC);
+**L2** MISSING → SUPPORTED; **K5, M23** MISSING → PARTIAL.
+SF03-adjusted totals over the same 95 rows:
+SUPPORTED 32 · PARTIAL 41 · MISSING 13 · NOT RUN 7 ·
+ACCEPTED_DIVERGENCE 2 · INCOMPATIBLE 0 · BLOCKED 0.
+Remaining honest gaps: MI depth (D4–D9 unchanged — parallel MI still serial,
+`sequential` still ignored, MI userTask fails closed), task attachments,
+task-due scheduler actions, standalone task-cancel verb, full IdP directory
+(K5/M23 stay PARTIAL).

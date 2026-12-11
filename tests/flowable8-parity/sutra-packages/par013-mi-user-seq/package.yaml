@@ -1,0 +1,6 @@
+labels:
+  "module": "par013_mi_user_seq"
+  "tenant": "parity"
+  "version": "1.0.0"
+engine:
+  minContract: 1

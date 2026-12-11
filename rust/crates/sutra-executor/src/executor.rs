@@ -107,6 +107,10 @@ pub struct TimerWait {
 /// carries the end-event outputs exactly like [`ExecResult`]; `Suspended` carries the
 /// snapshot the persistence layer encodes so a later relay can resume.
 #[derive(Debug, Clone)]
+// The Suspended variant carries the whole quiescent-point frontier (waits, timers, retry
+// state, activity identity, pending tasks) — boxing it would only move the size behind a
+// pointer on a once-per-pass result.
+#[allow(clippy::large_enum_variant)]
 pub enum StatefulExecResult {
     Completed {
         instance_id: String,
@@ -167,7 +171,48 @@ pub enum StatefulExecResult {
         /// iteration of that wait, never a continuation of the old one. On a first pass every
         /// waiting node is fresh.
         fresh_waits: Vec<String>,
+        /// The activation high-water at this quiescent point — the count of
+        /// `activity_instance_id`s minted so far (`<instance_id>:<seq>`). The park step
+        /// persists it under `sutra.activationSeq`; a later resume seeds the counter back
+        /// so activity identity stays unique and monotonic across suspend/resume and
+        /// engine restart. Shared with sub-state scopes through `InnerCtx`, so it counts
+        /// EVERY activation of the instance, not just the top-level pass's.
+        activation_seq: u64,
+        /// Per parked wait node, the `activity_instance_id` it parked under
+        /// (`sutra.waitAct.<nodeId>`). Lets a resume name the SAME activity on `NODE_LEFT`
+        /// and, later, fence a late relay to the activity that actually waited.
+        wait_activity: BTreeMap<String, String>,
+        /// Managed human tasks this pass parked FRESH (`<q:task>` userTasks, SF03-A). The
+        /// park step turns each into a `human_task` row in the same commit as the snapshot —
+        /// an in-memory hand-off only, never persisted here (the row is the authority).
+        pending_tasks: Vec<PendingTask>,
     },
+}
+
+/// One managed human task a pass parked at (SF03-A). Every field is already evaluated
+/// against the instance variables — literals pass through, `${…}` FEEL expressions resolve
+/// once at task creation. The dispatch layer stamps `tenant`/`process_version` from the
+/// channel binding's package labels before the commit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingTask {
+    /// The parked node (`activity_definition_key`).
+    pub node_id: String,
+    /// BPMN `name` attribute (may be empty).
+    pub name: String,
+    /// `<instance_id>:<activation_seq>` minted when the node activated — the HT17/HT18 fence.
+    pub activity_instance_id: String,
+    /// Resolved single assignee, when bound.
+    pub assignee: Option<String>,
+    /// Resolved candidate users.
+    pub candidate_users: Vec<String>,
+    /// Resolved candidate groups.
+    pub candidate_groups: Vec<String>,
+    /// 0–100 (default 50).
+    pub priority: i32,
+    /// RFC 3339 due instant, when bound.
+    pub due_date: Option<String>,
+    /// RFC 3339 follow-up instant, when bound.
+    pub follow_up_date: Option<String>,
 }
 
 impl StatefulExecResult {
@@ -444,6 +489,7 @@ impl TokenExecutor {
             module_version: String::new(),
             simulation: false,
             variables: initial_variables,
+            activation_seq: 0,
         }));
 
         let audit_sink = self.effective_audit_sink(process);
@@ -551,6 +597,7 @@ impl TokenExecutor {
             module_version: String::new(),
             simulation: false,
             variables: initial_variables,
+            activation_seq: 0,
         }));
 
         let audit_sink = self.effective_audit_sink(process);
@@ -607,6 +654,8 @@ impl TokenExecutor {
         prior_coverage: &BTreeMap<String, u64>,
         prior_retry_attempts: &BTreeMap<String, u32>,
         prior_retry_backoff: &BTreeMap<String, String>,
+        prior_activation_seq: u64,
+        prior_wait_activity: &BTreeMap<String, String>,
     ) -> Result<StatefulExecResult, ExecError> {
         self.resume_inner(
             process,
@@ -622,6 +671,8 @@ impl TokenExecutor {
             prior_coverage,
             prior_retry_attempts,
             prior_retry_backoff,
+            prior_activation_seq,
+            prior_wait_activity,
             None,
             None,
             false,
@@ -657,6 +708,8 @@ impl TokenExecutor {
         prior_coverage: &BTreeMap<String, u64>,
         prior_retry_attempts: &BTreeMap<String, u32>,
         prior_retry_backoff: &BTreeMap<String, String>,
+        prior_activation_seq: u64,
+        prior_wait_activity: &BTreeMap<String, String>,
     ) -> Result<StatefulExecResult, ExecError> {
         self.resume_inner(
             process,
@@ -672,6 +725,8 @@ impl TokenExecutor {
             prior_coverage,
             prior_retry_attempts,
             prior_retry_backoff,
+            prior_activation_seq,
+            prior_wait_activity,
             None,
             None,
             true,
@@ -739,6 +794,8 @@ impl TokenExecutor {
         prior_coverage: &BTreeMap<String, u64>,
         prior_retry_attempts: &BTreeMap<String, u32>,
         prior_retry_backoff: &BTreeMap<String, String>,
+        prior_activation_seq: u64,
+        prior_wait_activity: &BTreeMap<String, String>,
     ) -> Result<StatefulExecResult, ExecError> {
         self.resume_inner(
             process,
@@ -754,6 +811,8 @@ impl TokenExecutor {
             prior_coverage,
             prior_retry_attempts,
             prior_retry_backoff,
+            prior_activation_seq,
+            prior_wait_activity,
             None,
             Some(ChannelCallFailure {
                 node_id: failed_node.to_string(),
@@ -787,6 +846,8 @@ impl TokenExecutor {
         prior_coverage: &BTreeMap<String, u64>,
         prior_retry_attempts: &BTreeMap<String, u32>,
         prior_retry_backoff: &BTreeMap<String, String>,
+        prior_activation_seq: u64,
+        prior_wait_activity: &BTreeMap<String, String>,
         correlation: CoverageCorrelation,
     ) -> Result<StatefulExecResult, ExecError> {
         self.resume_inner(
@@ -803,6 +864,8 @@ impl TokenExecutor {
             prior_coverage,
             prior_retry_attempts,
             prior_retry_backoff,
+            prior_activation_seq,
+            prior_wait_activity,
             None,
             None,
             false,
@@ -832,6 +895,8 @@ impl TokenExecutor {
         prior_coverage: &BTreeMap<String, u64>,
         prior_retry_attempts: &BTreeMap<String, u32>,
         prior_retry_backoff: &BTreeMap<String, String>,
+        prior_activation_seq: u64,
+        prior_wait_activity: &BTreeMap<String, String>,
     ) -> Result<StatefulExecResult, ExecError> {
         let fired = match process.node(&fire.node_id) {
             Ok(Node::BoundaryEvent {
@@ -883,6 +948,8 @@ impl TokenExecutor {
             prior_coverage,
             prior_retry_attempts,
             prior_retry_backoff,
+            prior_activation_seq,
+            prior_wait_activity,
             fired,
             None,
             false,
@@ -908,6 +975,8 @@ impl TokenExecutor {
         prior_coverage: &BTreeMap<String, u64>,
         prior_retry_attempts: &BTreeMap<String, u32>,
         prior_retry_backoff: &BTreeMap<String, String>,
+        prior_activation_seq: u64,
+        prior_wait_activity: &BTreeMap<String, String>,
         fired_timer: Option<FiredTimer>,
         channel_call_failure: Option<ChannelCallFailure>,
         explicit_redrive: bool,
@@ -942,6 +1011,7 @@ impl TokenExecutor {
             module_version: String::new(),
             simulation: false,
             variables: merged,
+            activation_seq: prior_activation_seq,
         }));
 
         let audit_sink = self.effective_audit_sink(process);
@@ -1020,6 +1090,11 @@ impl TokenExecutor {
         if retry_redrive {
             state.retry_backoff.remove(satisfied_wait_node);
         }
+        // The parked waits' activity identities carry forward verbatim: a wait that stays
+        // parked is the SAME activity, so its `sutra.waitAct.<nodeId>` binding survives the
+        // re-park untouched. The entry this pass satisfies is consumed below (the Leave
+        // reports it, then it is dropped — the activity completed).
+        state.wait_activity = prior_wait_activity.clone();
         // A correlated RELAY satisfying a channel-call node is that attempt SUCCEEDING: drop
         // its outstanding attempt count (exactly as a registered task's success does inside
         // `run_service_task`) so the `sutra.retry.<nodeId>` key does not ride every later
@@ -1107,6 +1182,9 @@ impl TokenExecutor {
         if let ResumeEntry::Leave(node) = &entry {
             consumed.extend(race_siblings(process, node));
         }
+        for node in &consumed {
+            state.wait_activity.remove(node);
+        }
         for node in prior_waiting {
             if !consumed.contains(node) && !state.waiting.contains(node) {
                 state.waiting.push(node.clone());
@@ -1116,6 +1194,9 @@ impl TokenExecutor {
             ResumeEntry::Leave(node) => {
                 // The satisfied wait is where the token leaves: report it (its park reported
                 // only the entry), so the journal records the wait the resume came through.
+                // Its NODE_LEFT names the SAME activity_instance_id the park's NODE_ENTERED
+                // carried — the wait activity completed, it was not re-activated.
+                let parked_activity = prior_wait_activity.get(&node).cloned();
                 let audit_sink = self.resolve_token_audit(&node, &state).left;
                 let left = TokenEvent {
                     deployment: state.deployment.clone(),
@@ -1133,6 +1214,7 @@ impl TokenExecutor {
                     ),
                     audit_sink,
                     payload_json: None,
+                    activity_instance_id: parked_activity,
                 };
                 self.notify(|l| l.on_token_left(&left));
                 state.visited.insert(node.clone());
@@ -1186,6 +1268,17 @@ impl TokenExecutor {
                 retry_attempts: state.retry_attempts.clone(),
                 retry_backoff: state.retry_backoff.clone(),
                 fresh_waits: state.fresh_waits.clone(),
+                activation_seq: state.ctx.borrow().activation_seq,
+                // Only bindings for nodes still on the frontier persist — a consumed
+                // wait's entry was dropped at resume, and this filter is the belt to that
+                // braces for any path that resolves a wait without the resume entry.
+                wait_activity: state
+                    .wait_activity
+                    .iter()
+                    .filter(|(node, _)| state.waiting.contains(node))
+                    .map(|(n, a)| (n.clone(), a.clone()))
+                    .collect(),
+                pending_tasks: state.pending_tasks.clone(),
             });
         }
         if !state.reached_end {
@@ -1260,12 +1353,27 @@ impl TokenExecutor {
             ),
             audit_sink: audit.entered,
             payload_json: audit.payload,
+            activity_instance_id: None,
         };
         // A reconstruction ghost reaches here only for a gateway, to rebuild its arrival counts.
         // It is not a token passing through, so it is not reported: the audit journal and every
         // other listener see the live pass only — never a gateway the ghost re-evaluated.
         let quiet = state.ghost;
-        if !quiet {
+        // A loop WRAPPER (multi-instance / standard loop) is not itself an activity — its
+        // iterations are (each mints its own activity_instance_id in the loop runner). The
+        // wrapper's enter/leave are suppressed so the journal shows the iterations, matching
+        // Flowable's historic-activity shape (one activity instance per iteration, none for
+        // the loop construct).
+        let loop_wrapper = matches!(node, Node::MultiInstance { .. } | Node::StandardLoop { .. });
+        // Mint this activation's identity. The counter lives in the shared ctx so sub-state
+        // scopes draw from the same sequence; ghosts and loop wrappers mint nothing (the
+        // wrapper's iterations mint their own in `run_inner_activity`).
+        if !quiet && !loop_wrapper {
+            let activity_id = state.mint_activity_id();
+            state.activity_instance_id = Some(activity_id.clone());
+            token_event.activity_instance_id = Some(activity_id);
+        }
+        if !quiet && !loop_wrapper {
             self.notify(|l| l.on_token_entered(&token_event));
         }
         // Every later use of the event is the node being left.
@@ -1408,6 +1516,7 @@ impl TokenExecutor {
                     None => {
                         state.park_fresh(id);
                         self.schedule_timer_boundaries(id, state)?;
+                        self.emit_pending_task(id, state)?;
                         left_handled = true;
                     }
                 }
@@ -1612,7 +1721,7 @@ impl TokenExecutor {
         }
 
         if !left_handled {
-            if !quiet {
+            if !quiet && !loop_wrapper {
                 self.notify(|l| l.on_token_left(&token_event));
             }
             state.visited.insert(node_id.to_string());
@@ -2441,6 +2550,7 @@ impl TokenExecutor {
             ),
             audit_sink,
             payload_json: None,
+            activity_instance_id: None,
         };
         self.notify(|l| l.on_token_left(&event));
     }
@@ -3787,6 +3897,9 @@ impl TokenExecutor {
             parent.instance_id.clone(),
             Rc::clone(&parent.ctx),
         );
+        // A managed <q:task> cannot park mid-scope (same limitation class as
+        // retry_parkable): fail closed rather than drop the durable task row.
+        sub_state.task_parkable = false;
         sub_state
             .work
             .push_back(sub.start_event().map_err(fatal)?.id().to_string());
@@ -3799,6 +3912,10 @@ impl TokenExecutor {
                 Err(other) => return Err(other),
             }
         }
+        ensure_scope_drained(
+            &sub_state,
+            &format!("callActivity sub-process '{}'", sub.id),
+        )?;
         Ok(())
     }
 
@@ -3818,6 +3935,9 @@ impl TokenExecutor {
             parent.instance_id.clone(),
             Rc::clone(&parent.ctx),
         );
+        // A managed <q:task> cannot park mid-scope (same limitation class as
+        // retry_parkable): fail closed rather than drop the durable task row.
+        sub_state.task_parkable = false;
         // The sub-state's wait frontier is DISCARDED when this runner returns (only `visited`
         // flows back to the parent), so nothing here can park: a `<q:retry>` backoff timer
         // recorded on it would be silently dropped. The loader refuses the placement; this is the
@@ -3849,6 +3969,9 @@ impl TokenExecutor {
             Ok(())
         }
         .await;
+        let result = result.and_then(|()| {
+            ensure_scope_drained(&sub_state, &format!("embedded sub-process '{sp_id}'"))
+        });
         parent.visited.extend(sub_state.visited.drain());
         result
     }
@@ -3869,6 +3992,9 @@ impl TokenExecutor {
             parent.instance_id.clone(),
             Rc::clone(&parent.ctx),
         );
+        // A managed <q:task> cannot park mid-scope (same limitation class as
+        // retry_parkable): fail closed rather than drop the durable task row.
+        sub_state.task_parkable = false;
         sub_state.store_tx = Some(HashMap::new()); // active transaction scope
         let result: Result<bool, Signal> = async {
             sub_state
@@ -3913,6 +4039,10 @@ impl TokenExecutor {
             Ok(cancelled)
         }
         .await;
+        let result = result.and_then(|cancelled| {
+            ensure_scope_drained(&sub_state, &format!("<bpmn:transaction> '{tsp_id}'"))
+                .map(|()| cancelled)
+        });
         rollback_store_tx(&mut sub_state).await; // no-op after commit; rolls back on cancel/escape
         parent.visited.extend(sub_state.visited.drain());
         result
@@ -3934,6 +4064,9 @@ impl TokenExecutor {
             parent.instance_id.clone(),
             Rc::clone(&parent.ctx),
         );
+        // A managed <q:task> cannot park mid-scope (same limitation class as
+        // retry_parkable): fail closed rather than drop the durable task row.
+        sub_state.task_parkable = false;
         sub_state.store_tx = parent.store_tx.take(); // join the enclosing tx scope, if any
         let result: Result<(), Signal> = async {
             for activity in inner.nodes() {
@@ -4053,6 +4186,9 @@ impl TokenExecutor {
             parent.instance_id.clone(),
             Rc::clone(&parent.ctx),
         );
+        // A managed <q:task> cannot park mid-scope (same limitation class as
+        // retry_parkable): fail closed rather than drop the durable task row.
+        sub_state.task_parkable = false;
         sub_state.store_tx = parent.store_tx.take();
         let result: Result<(), Signal> = async {
             sub_state
@@ -4079,6 +4215,9 @@ impl TokenExecutor {
             Ok(())
         }
         .await;
+        let result = result.and_then(|()| {
+            ensure_scope_drained(&sub_state, &format!("event sub-process '{esp_id}'"))
+        });
         parent.store_tx = sub_state.store_tx.take();
         parent.visited.extend(sub_state.visited.drain());
         result?;
@@ -4120,7 +4259,7 @@ impl TokenExecutor {
                 ctx.variables
                     .insert(sutra_bpmn::LOOP_COUNTER_VARIABLE, FeelValue::from(i as i64));
             }
-            self.execute_inner(inner, state).await?;
+            self.run_inner_activity(id, inner, state).await?;
             if let Some(expr) = completion_condition {
                 let vars = state.ctx.borrow().variables.clone();
                 let done = (self.condition_evaluator)(expr, &vars).map_err(|e| {
@@ -4246,7 +4385,7 @@ impl TokenExecutor {
                     .borrow_mut()
                     .variables
                     .insert(sutra_bpmn::LOOP_COUNTER_VARIABLE, FeelValue::from(i));
-                self.execute_inner(inner, state).await?;
+                self.run_inner_activity(id, inner, state).await?;
                 i += 1;
             }
         } else {
@@ -4256,7 +4395,7 @@ impl TokenExecutor {
                     .borrow_mut()
                     .variables
                     .insert(sutra_bpmn::LOOP_COUNTER_VARIABLE, FeelValue::from(i));
-                self.execute_inner(inner, state).await?;
+                self.run_inner_activity(id, inner, state).await?;
                 i += 1;
                 if !(i < max && self.loop_continues(id, loop_condition, state)?) {
                     break;
@@ -4285,6 +4424,50 @@ impl TokenExecutor {
                 ),
             )
         })
+    }
+
+    /// Run ONE loop iteration as its own activity instance (SF02-02): mint a fresh
+    /// `activity_instance_id`, report the inner activity's `NODE_ENTERED`/`NODE_LEFT`
+    /// around the inline run, and leave the id bound on the state so a park inside the
+    /// iteration records it. The loop WRAPPER's own enter/leave are suppressed in
+    /// `run_node`, so the journal shows N iteration activities — the Flowable
+    /// historic-activity shape — rather than one opaque loop node.
+    #[async_recursion(?Send)]
+    async fn run_inner_activity(
+        &self,
+        id: &str,
+        inner: &Node,
+        state: &mut ExecutionState<'_>,
+    ) -> Result<(), Signal> {
+        if state.ghost {
+            return self.execute_inner(inner, state).await;
+        }
+        let activity_id = state.mint_activity_id();
+        state.activity_instance_id = Some(activity_id.clone());
+        let audit = self.resolve_token_audit(id, state);
+        let mut event = TokenEvent {
+            deployment: state.deployment.clone(),
+            labels: state.labels.clone(),
+            instance_id: state.instance_id.clone(),
+            node_id: id.to_string(),
+            node_type: node_type(inner).to_string(),
+            correlation: self.audit_correlation_of(
+                state.process,
+                audit.left.is_some(),
+                &state.ctx.borrow().variables,
+            ),
+            audit_sink: audit.entered,
+            payload_json: audit.payload,
+            activity_instance_id: Some(activity_id.clone()),
+        };
+        self.notify(|l| l.on_token_entered(&event));
+        let result = self.execute_inner(inner, state).await;
+        if result.is_ok() {
+            event.audit_sink = audit.left;
+            event.payload_json = None;
+            self.notify(|l| l.on_token_left(&event));
+        }
+        result
     }
 
     #[async_recursion(?Send)]
@@ -4567,6 +4750,183 @@ impl TokenExecutor {
             }
         }
         Ok(())
+    }
+
+    // ---- managed human tasks (<q:task> userTask → PendingTask, SF03-A) ----------------------
+
+    /// After a FRESH park at `node_id`, emit a [`PendingTask`] when the node is a managed
+    /// `<q:task>` userTask. No-op for every other node kind and for a channel-driven
+    /// userTask. A managed task inside a sub-state scope fails closed: the inline runners
+    /// cannot create the durable row mid-scope, so parking one there is an error, never a
+    /// silently taskless wait.
+    fn emit_pending_task(
+        &self,
+        node_id: &str,
+        state: &mut ExecutionState<'_>,
+    ) -> Result<(), Signal> {
+        let Ok(Node::UserTask {
+            name,
+            task: Some(binding),
+            ..
+        }) = state.process.node(node_id)
+        else {
+            return Ok(());
+        };
+        if !state.task_parkable {
+            return Err(fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "Managed <q:task> userTask '{node_id}' parked inside a sub-process scope \
+                     on instance {} — inline sub-process runners cannot create the durable \
+                     human_task row mid-scope. Model the task at the top level of the process.",
+                    state.instance_id
+                ),
+            ));
+        }
+        let vars = state.ctx.borrow().variables.clone();
+        let activity_instance_id = state.wait_activity.get(node_id).cloned().ok_or_else(|| {
+            fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "Managed <q:task> userTask '{node_id}' parked without an \
+                         activity_instance_id binding on instance {}",
+                    state.instance_id
+                ),
+            )
+        })?;
+        let eval_text = |raw: &str, what: &str| -> Result<String, Signal> {
+            self.eval_task_field(raw, &vars, what)
+        };
+        let assignee = match &binding.assignee {
+            Some(raw) => Some(eval_text(raw, "assignee")?),
+            None => None,
+        };
+        let mut candidate_users = Vec::new();
+        for raw in &binding.candidate_users {
+            self.eval_task_list_item(raw, &vars, "candidateUsers", &mut candidate_users)?;
+        }
+        let mut candidate_groups = Vec::new();
+        for raw in &binding.candidate_groups {
+            self.eval_task_list_item(raw, &vars, "candidateGroups", &mut candidate_groups)?;
+        }
+        let priority = match &binding.priority {
+            Some(raw) => self.eval_task_priority(raw, &vars)?,
+            None => 50,
+        };
+        let due_date = match &binding.due_date {
+            Some(raw) => Some(eval_text(raw, "dueDate")?),
+            None => None,
+        };
+        let follow_up_date = match &binding.follow_up_date {
+            Some(raw) => Some(eval_text(raw, "followUpDate")?),
+            None => None,
+        };
+        state.pending_tasks.push(PendingTask {
+            node_id: node_id.to_string(),
+            name: name.clone().unwrap_or_default(),
+            activity_instance_id,
+            assignee,
+            candidate_users,
+            candidate_groups,
+            priority,
+            due_date,
+            follow_up_date,
+        });
+        Ok(())
+    }
+
+    /// Evaluate one `<q:task>` scalar field: a literal passes through; a `${…}` FEEL
+    /// expression resolves once against the instance variables and stringifies.
+    fn eval_task_field(&self, raw: &str, vars: &Variables, what: &str) -> Result<String, Signal> {
+        let trimmed = raw.trim();
+        if !(trimmed.starts_with("${") && trimmed.ends_with('}')) {
+            return Ok(trimmed.to_string());
+        }
+        let expr = trimmed[2..trimmed.len() - 1].trim();
+        let value = (self.value_evaluator)(expr, vars).map_err(|e| {
+            fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "<q:task> @{what} expression '{expr}' did not evaluate: {}",
+                    e.message()
+                ),
+            )
+        })?;
+        task_value_to_text(&value, what)
+    }
+
+    /// Evaluate one item of a `<q:task>` candidate list: a literal stays a single entry; a
+    /// `${…}` FEEL expression may resolve to a scalar (one entry) or a list (expanded).
+    fn eval_task_list_item(
+        &self,
+        raw: &str,
+        vars: &Variables,
+        what: &str,
+        out: &mut Vec<String>,
+    ) -> Result<(), Signal> {
+        let trimmed = raw.trim();
+        if !(trimmed.starts_with("${") && trimmed.ends_with('}')) {
+            out.push(trimmed.to_string());
+            return Ok(());
+        }
+        let expr = trimmed[2..trimmed.len() - 1].trim();
+        let value = (self.value_evaluator)(expr, vars).map_err(|e| {
+            fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "<q:task> @{what} expression '{expr}' did not evaluate: {}",
+                    e.message()
+                ),
+            )
+        })?;
+        match value {
+            FeelValue::List(items) => {
+                for item in &items {
+                    out.push(task_value_to_text(item, what)?);
+                }
+            }
+            other => out.push(task_value_to_text(&other, what)?),
+        }
+        Ok(())
+    }
+
+    /// Evaluate `<q:task @priority>`: a literal integer (loader-validated 0–100) or a
+    /// `${…}` FEEL expression resolving to a number/integer in range.
+    fn eval_task_priority(&self, raw: &str, vars: &Variables) -> Result<i32, Signal> {
+        let trimmed = raw.trim();
+        if !(trimmed.starts_with("${") && trimmed.ends_with('}')) {
+            return trimmed.parse::<i32>().map_err(|_| {
+                fatal_diag(
+                    codes::RUNTIME_UNEXPECTED,
+                    format!("<q:task> @priority '{trimmed}' is not an integer"),
+                )
+            });
+        }
+        let expr = trimmed[2..trimmed.len() - 1].trim();
+        let value = (self.value_evaluator)(expr, vars).map_err(|e| {
+            fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "<q:task> @priority expression '{expr}' did not evaluate: {}",
+                    e.message()
+                ),
+            )
+        })?;
+        let n = match &value {
+            FeelValue::Number(d) => d.to_string().parse::<f64>().ok(),
+            FeelValue::String(s) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        };
+        match n {
+            Some(f) if (0.0..=100.0).contains(&f) && f.fract() == 0.0 => Ok(f as i32),
+            _ => Err(fatal_diag(
+                codes::RUNTIME_UNEXPECTED,
+                format!(
+                    "<q:task> @priority expression '{expr}' resolved to {value:?} — \
+                     expected an integer 0–100"
+                ),
+            )),
+        }
     }
 
     // ---- emissions (q:reply / q:send → EmissionSink) -------------------------------------
@@ -5404,6 +5764,12 @@ struct InnerCtx {
     module_version: String,
     simulation: bool,
     variables: Variables,
+    /// Per-instance monotonic ACTIVATION counter behind `activity_instance_id`
+    /// (`<instance_id>:<seq>`). Lives here rather than on [`ExecutionState`] because every
+    /// scope runner (embedded/transaction/event sub-process, inlined callActivity) builds a
+    /// sub-state sharing this ctx — one counter keeps ids unique across scopes. Seeded from
+    /// the persisted `sutra.activationSeq` on resume; reported back on suspend.
+    activation_seq: u64,
 }
 
 struct ExecutionState<'p> {
@@ -5448,6 +5814,14 @@ struct ExecutionState<'p> {
     /// carries each one over unchanged unless the pass's entry consumes it; the
     /// reconstruction walk stops at them.
     prior_waiting: HashSet<String>,
+    /// The `activity_instance_id` of the activation currently running — set by `run_node`
+    /// (and by the multi-instance iteration loop for the inner activity), `None` outside
+    /// one. A node that parks under it binds the pair in `wait_activity`.
+    activity_instance_id: Option<String>,
+    /// Per parked wait node, the `activity_instance_id` it parked under — seeded on resume
+    /// from the snapshot's `sutra.waitAct.<nodeId>` family, advanced by `park_fresh` /
+    /// `park_again`, consumed entries dropped when the wait is satisfied.
+    wait_activity: BTreeMap<String, String>,
     /// Timer waits scheduled FRESH by this pass.
     timer_waits: Vec<TimerWait>,
     /// The timer boundary this resume pass is firing, consumed when the resume re-enters its
@@ -5497,6 +5871,15 @@ struct ExecutionState<'p> {
     /// Wait nodes THIS pass parked as a new wait (park side-effects ran) — the
     /// `fresh_waits` of the suspend result.
     fresh_waits: Vec<String>,
+    /// Managed human tasks THIS pass parked fresh (`<q:task>` userTasks, SF03-A) — the
+    /// `pending_tasks` of the suspend result. Only the top-level state may collect them:
+    /// a sub-state runner cannot create the durable row mid-scope, so `task_parkable`
+    /// fails closed there instead of silently dropping the task.
+    pending_tasks: Vec<PendingTask>,
+    /// Whether a managed `<q:task>` park in THIS state may emit a [`PendingTask`]. True on
+    /// the top-level stateful walk; false inside every sub-state scope (the same limitation
+    /// class as `retry_parkable` — the inline runners cannot park mid-scope).
+    task_parkable: bool,
     /// The correlation dims the inbound message driving THIS pass carried (trace-id +
     /// the leg's `<q:alias>` value), stamped onto any cross-process reconstruction fragment
     /// `mark_coverage` writes at completion. Defaults empty (both `None`) for internal passes; the
@@ -5604,6 +5987,8 @@ impl<'p> ExecutionState<'p> {
             prior_completed_ordered: Vec::new(),
             waiting: Vec::new(),
             prior_waiting: HashSet::new(),
+            activity_instance_id: None,
+            wait_activity: BTreeMap::new(),
             timer_waits: Vec::new(),
             fired_timer: None,
             detached_reply: false,
@@ -5615,6 +6000,8 @@ impl<'p> ExecutionState<'p> {
             resume_entry: None,
             ghost_flows: HashSet::new(),
             fresh_waits: Vec::new(),
+            pending_tasks: Vec::new(),
+            task_parkable: true,
             correlation: CoverageCorrelation::default(),
         }
     }
@@ -5645,14 +6032,30 @@ impl<'p> ExecutionState<'p> {
         None
     }
 
+    /// Mint the next `activity_instance_id` (`<instance_id>:<activation_seq>`). The counter
+    /// is shared through `ctx`, so sub-state scopes and loop iterations draw from one
+    /// per-instance sequence; it is seeded from `sutra.activationSeq` on resume and reported
+    /// back on suspend, which is what keeps the id stable across restart.
+    fn mint_activity_id(&self) -> String {
+        let mut ctx = self.ctx.borrow_mut();
+        ctx.activation_seq += 1;
+        format!("{}:{}", self.instance_id, ctx.activation_seq)
+    }
+
     /// Park the current token at `node_id` as a NEW wait: it joins the suspend frontier and
     /// the pass's fresh waits (the caller has run, or is about to run, the park side-effects).
+    /// The wait binds the CURRENT activation's `activity_instance_id` so a resume can name
+    /// the same activity on `NODE_LEFT`.
     fn park_fresh(&mut self, node_id: &str) {
         if !self.waiting.iter().any(|n| n == node_id) {
             self.waiting.push(node_id.to_string());
         }
         if !self.fresh_waits.iter().any(|n| n == node_id) {
             self.fresh_waits.push(node_id.to_string());
+        }
+        if let Some(activity) = &self.activity_instance_id {
+            self.wait_activity
+                .insert(node_id.to_string(), activity.clone());
         }
     }
 
@@ -5661,6 +6064,11 @@ impl<'p> ExecutionState<'p> {
     fn park_again(&mut self, node_id: &str) {
         if !self.waiting.iter().any(|n| n == node_id) {
             self.waiting.push(node_id.to_string());
+        }
+        if let Some(activity) = &self.activity_instance_id {
+            self.wait_activity
+                .entry(node_id.to_string())
+                .or_insert_with(|| activity.clone());
         }
     }
 
@@ -5777,6 +6185,25 @@ fn fatal(e: SutraError) -> Signal {
 
 fn fatal_diag(code: &str, message: impl Into<String>) -> Signal {
     Signal::Fatal(ExecError::diag(code, message))
+}
+
+/// Fail closed when a scope runner's sub-state parked waits or armed timers:
+/// both are discarded when the runner returns, so letting the scope complete
+/// would silently drop them (the PAR-009 bypass). `scope` names the construct
+/// for the diagnostic message.
+fn ensure_scope_drained(state: &ExecutionState<'_>, scope: &str) -> Result<(), Signal> {
+    if state.waiting.is_empty() && state.timer_waits.is_empty() {
+        return Ok(());
+    }
+    Err(fatal_diag(
+        codes::DISPATCH_WAIT_UNSUPPORTED_CONTEXT,
+        format!(
+            "{scope} parked wait-state node(s) {:?} and armed {} timer wait(s); \
+             waits inside this scope are not supported",
+            state.waiting,
+            state.timer_waits.len()
+        ),
+    ))
 }
 
 fn signal_to_error(signal: Signal, state: &ExecutionState<'_>) -> ExecError {
@@ -6616,4 +7043,22 @@ fn now_utc() -> String {
     time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default()
+}
+
+/// Stringify a FEEL value for a `<q:task>` field. Scalars only — a list/map/function has no
+/// honest single-string form and fails the park closed rather than storing "[…]".
+fn task_value_to_text(value: &FeelValue, what: &str) -> Result<String, Signal> {
+    match value {
+        FeelValue::String(s) => Ok(s.clone()),
+        FeelValue::Number(d) => Ok(d.to_string()),
+        FeelValue::Boolean(b) => Ok(b.to_string()),
+        FeelValue::Instant(dt, _) => Ok(dt
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default()),
+        FeelValue::Null => Ok(String::new()),
+        other => Err(fatal_diag(
+            codes::RUNTIME_UNEXPECTED,
+            format!("<q:task> @{what} resolved to a non-scalar value ({other:?})"),
+        )),
+    }
 }

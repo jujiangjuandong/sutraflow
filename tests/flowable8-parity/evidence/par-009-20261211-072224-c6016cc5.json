@@ -1,0 +1,88 @@
+{
+  "scenario": "PAR-009",
+  "title": "subprocess variable scope",
+  "run_id": "par-009-20261211-072224-c6016cc5",
+  "observations": {
+    "fb_parent_wait": [
+      "ParentWait"
+    ],
+    "fb_process_vars_at_parent": [
+      "e2eId",
+      "innerSecret",
+      "parentVal"
+    ],
+    "su_diagnostic": "{\"error\":\"[SUTRA.DISPATCH.WAIT.UNSUPPORTED_CONTEXT] embedded sub-process 'InnerScope' parked wait-state node(s) [\\\"InnerWait\\\"] and armed 0 timer wait(s); waits inside this scope are not supported\"}",
+    "su_audit": [
+      "INSTANCE_STARTED",
+      "NODE_LEFT:Start",
+      "NODE_ENTERED:InnerScope",
+      "NODE_LEFT:SubStart",
+      "NODE_ENTERED:InnerWait",
+      "INSTANCE_FAILED"
+    ]
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par009-subscope.sutra -> dep-9fa25c4caba4949605d3b8c5"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.inner_wait",
+      "status": "PASS",
+      "detail": "['InnerWait']"
+    },
+    {
+      "name": "fb.reaches_parent_wait",
+      "status": "PASS",
+      "detail": "['ParentWait']"
+    },
+    {
+      "name": "fb.inner_var_propagates_to_pi",
+      "status": "PASS",
+      "detail": "vars=['e2eId', 'innerSecret', 'parentVal']"
+    },
+    {
+      "name": "fb.runtime_gone",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "su.post_par9-start_refused_or_2xx",
+      "status": "PASS",
+      "detail": "HTTP 500"
+    },
+    {
+      "name": "su.instance_found",
+      "status": "PASS",
+      "detail": "iid=22238ca9-04ff-4407-87a7-e7564b1046b9"
+    },
+    {
+      "name": "su.explicit_failure",
+      "status": "PASS",
+      "detail": "INSTANCE_FAILED (scoped wait unsupported)"
+    },
+    {
+      "name": "su.failure_code_present",
+      "status": "PASS",
+      "detail": "code={\"error\":\"[SUTRA.DISPATCH.WAIT.UNSUPPORTED_CONTEXT] embedded sub-process 'InnerScope' parked wait-state node(s) [\\\"InnerWait\\\"] and armed 0 timer wait(s); waits inside this scope are not supported\"}"
+    },
+    {
+      "name": "su.no_silent_bypass",
+      "status": "PASS",
+      "detail": "['INSTANCE_STARTED', 'NODE_LEFT:Start', 'NODE_ENTERED:InnerScope', 'NODE_LEFT:SubStart', 'NODE_ENTERED:InnerWait', 'INSTANCE_FAILED']"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

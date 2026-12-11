@@ -21,8 +21,8 @@ use uuid::Uuid;
 
 use crate::scope::{begin_deployment_tx, set_deployment_guc};
 use crate::stores::{
-    AuditEventRow, OutboxEntry, PgAliasStore, PgAuditEventStore, PgInstanceStore, PgOutboxStore,
-    PgSubjectIndexStore, PgWaitStateStore, STATUS_WAITING,
+    AuditEventRow, OutboxEntry, PgAliasStore, PgAuditEventStore, PgHumanTaskStore, PgInstanceStore,
+    PgOutboxStore, PgSubjectIndexStore, PgWaitStateStore, STATUS_WAITING,
 };
 use crate::{DeploymentId, PersistenceError, Result};
 
@@ -58,6 +58,38 @@ pub struct StepSubject {
     pub subject_name: String,
     /// The blind index — lowercase hex of `HMAC-SHA256(indexKey, normalize(value))`.
     pub blind_value: String,
+}
+
+/// One managed human-task write a step commits atomically with the snapshot (SF03-A,
+/// `docs/SF03-HUMAN-TASK-ADR.md`). The task row is the authoritative task state; these writes
+/// make "task created ⇔ activity parked" and "task completed ⇔ flow resumed" single-commit
+/// facts — a crash can never leave one side without the other (HT13/HT14).
+#[derive(Debug, Clone)]
+pub enum StepTaskWrite {
+    /// Park-step task creation: insert the `human_task` row for a managed `userTask` the
+    /// instance just parked at. The `(instance, activity_instance_id)` unique index makes a
+    /// replayed park fail closed rather than double-create.
+    Create(crate::stores::NewHumanTask),
+    /// Task-completion resume: flip THIS task to COMPLETED inside the resume commit. The
+    /// guarded transition runs under `FOR UPDATE`; `expected_version` is the API caller's
+    /// optimistic-concurrency token (`None` for internal callers). A `None` result — task
+    /// gone, terminal, or version moved — fails the whole step, so a repeated complete can
+    /// never re-drive the token (HT07).
+    Complete {
+        task_id: Uuid,
+        expected_version: Option<i32>,
+        actor: Option<String>,
+    },
+    /// Cancel every still-open task of the instance — the terminal commit's sweep (HT15).
+    CancelInstance { reason: String },
+    /// Cancel the open task parked at `node_id` because its wait was resolved by a non-task
+    /// cause (interrupting timer boundary, migration). `activity_instance_id` fences the
+    /// sweep to the current activation when known (HT18).
+    CancelNode {
+        node_id: String,
+        activity_instance_id: Option<String>,
+        reason: String,
+    },
 }
 
 /// Everything one logical step persists atomically at its quiescent point.
@@ -97,6 +129,20 @@ pub struct StepWrite {
     /// whose record another delivery committed first rolls the step back
     /// ([`PersistenceError::InboxDuplicate`]).
     pub inbox_seen: Vec<(String, String)>,
+    /// Managed human-task writes this step commits atomically (SF03-A). Empty for every step
+    /// outside the managed-task feature — the pre-SF03 behaviour.
+    pub tasks: Vec<StepTaskWrite>,
+}
+
+/// What a step's managed-task writes actually did — returned so the caller can project
+/// the audit journal (SF03-E `TASK_*` events) from COMMITTED transitions only.
+#[derive(Debug, Default)]
+pub struct StepTaskOutcome {
+    /// `human_task` row ids this step created (park-step `Create` writes), in write order.
+    pub created: Vec<Uuid>,
+    /// Guarded transitions this step applied: the task-complete `Complete` write and every
+    /// cancel-sweep row. Each carries its post-write row and pre-write status.
+    pub transitions: Vec<crate::stores::TaskTransition>,
 }
 
 /// Commits one logical step in a single deployment-scoped transaction — or nothing.
@@ -105,7 +151,7 @@ pub struct StepWrite {
 /// alias rows → outbox enqueues. Any failure (including a unique-live alias collision,
 /// surfaced as [`PersistenceError::AliasCollision`]) rolls the whole transaction back: zero
 /// rows land in ANY table.
-pub async fn commit_step(pool: &sqlx::PgPool, step: &StepWrite) -> Result<()> {
+pub async fn commit_step(pool: &sqlx::PgPool, step: &StepWrite) -> Result<StepTaskOutcome> {
     for entry in &step.outbox {
         if entry.deployment != step.deployment || entry.instance_id != step.instance_id {
             return Err(PersistenceError::InvalidArgument(format!(
@@ -115,16 +161,20 @@ pub async fn commit_step(pool: &sqlx::PgPool, step: &StepWrite) -> Result<()> {
         }
     }
     let mut tx = begin_deployment_tx(pool, &step.deployment).await?;
-    write_step_in(&mut tx, step).await?;
+    let outcome = write_step_in(&mut tx, step).await?;
     tx.commit()
         .await
-        .map_err(PersistenceError::db("step commit"))
+        .map_err(PersistenceError::db("step commit"))?;
+    Ok(outcome)
 }
 
 /// The step's writes on an already-open (deployment-scoped) transaction. Exposed so tests
 /// can prove atomicity by dropping the transaction before commit; production callers use
 /// [`commit_step`].
-pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> Result<()> {
+pub async fn write_step_in(
+    conn: &mut sqlx::PgConnection,
+    step: &StepWrite,
+) -> Result<StepTaskOutcome> {
     record_inbox_seen_in(
         conn,
         &step.deployment,
@@ -227,10 +277,81 @@ pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> R
         .await?;
     }
 
+    // Managed human-task writes (SF03-A): creations, the completion that rides a resume, and
+    // the cancel sweeps — all inside THIS transaction, so task state and flow state commit or
+    // roll back together. A `Complete` whose guard matches nothing fails the step: the token
+    // must not advance on a task that did not actually complete (HT07/HT14). The applied
+    // transitions are collected into the outcome so the caller can project TASK_* audit
+    // events from committed state only (SF03-E).
+    let mut task_outcome = StepTaskOutcome::default();
+    for task_write in &step.tasks {
+        match task_write {
+            StepTaskWrite::Create(new_task) => {
+                task_outcome
+                    .created
+                    .push(PgHumanTaskStore::create_in(conn, &step.deployment, new_task).await?);
+            }
+            StepTaskWrite::Complete {
+                task_id,
+                expected_version,
+                actor,
+            } => {
+                let moved = PgHumanTaskStore::transition_in(
+                    conn,
+                    &step.deployment,
+                    *task_id,
+                    *expected_version,
+                    &crate::stores::TaskOp::Complete {
+                        actor: actor.clone(),
+                    },
+                )
+                .await?;
+                match moved {
+                    Some(t) => task_outcome.transitions.push(t),
+                    None => {
+                        return Err(PersistenceError::InvalidArgument(format!(
+                            "human_task {task_id} cannot complete inside step for instance {} \
+                             (missing, terminal, or version conflict)",
+                            step.instance_id
+                        )));
+                    }
+                }
+            }
+            StepTaskWrite::CancelInstance { reason } => {
+                task_outcome.transitions.extend(
+                    PgHumanTaskStore::cancel_open_for_instance_in(
+                        conn,
+                        &step.deployment,
+                        step.instance_id,
+                        reason,
+                    )
+                    .await?,
+                );
+            }
+            StepTaskWrite::CancelNode {
+                node_id,
+                activity_instance_id,
+                reason,
+            } => {
+                task_outcome.transitions.extend(
+                    PgHumanTaskStore::cancel_open_for_node_in(
+                        conn,
+                        &step.deployment,
+                        step.instance_id,
+                        node_id,
+                        activity_instance_id.as_deref(),
+                        reason,
+                    )
+                    .await?,
+                );
+            }
+        }
+    }
+
     for entry in &step.outbox {
         PgOutboxStore::enqueue_in(conn, entry).await?;
     }
-    Ok(())
+    Ok(task_outcome)
 }
 
 /// Write inbox dedup records on an open transaction; the first that another delivery already
@@ -286,7 +407,7 @@ pub async fn commit_step_with_timers(
     pool: &sqlx::PgPool,
     step: &StepWrite,
     timer_waits: &[StepTimerWait],
-) -> Result<()> {
+) -> Result<StepTaskOutcome> {
     commit_step_with_timers_releasing(pool, step, timer_waits, None).await
 }
 
@@ -309,7 +430,7 @@ pub async fn commit_step_with_timers_releasing(
     step: &StepWrite,
     timer_waits: &[StepTimerWait],
     claim_owner: Option<&str>,
-) -> Result<()> {
+) -> Result<StepTaskOutcome> {
     commit_step_with_timers_releasing_retiring(pool, step, timer_waits, claim_owner, &[]).await
 }
 
@@ -328,7 +449,7 @@ pub async fn commit_step_with_timers_releasing_retiring(
     timer_waits: &[StepTimerWait],
     claim_owner: Option<&str>,
     retired_aliases: &[(String, String)],
-) -> Result<()> {
+) -> Result<StepTaskOutcome> {
     commit_step_with_timers_releasing_retiring_gated(
         pool,
         step,
@@ -370,7 +491,7 @@ pub async fn commit_step_with_timers_releasing_retiring_gated(
     claim_owner: Option<&str>,
     retired_aliases: &[(String, String)],
     gate: &dyn CommitGate,
-) -> Result<()> {
+) -> Result<StepTaskOutcome> {
     for entry in &step.outbox {
         if entry.deployment != step.deployment || entry.instance_id != step.instance_id {
             return Err(PersistenceError::InvalidArgument(format!(
@@ -390,7 +511,7 @@ pub async fn commit_step_with_timers_releasing_retiring_gated(
         )
         .await?;
     }
-    write_step_with_timers_in(&mut tx, step, timer_waits).await?;
+    let outcome = write_step_with_timers_in(&mut tx, step, timer_waits).await?;
     // A synchronous-call chain's in-flight marker ends with the step that ends the chain.
     crate::stores::PgInflightChainStore::clear_in(&mut tx, &step.deployment, step.instance_id)
         .await?;
@@ -400,7 +521,8 @@ pub async fn commit_step_with_timers_releasing_retiring_gated(
     gate.before_commit(&mut tx).await?;
     tx.commit()
         .await
-        .map_err(PersistenceError::db("step commit"))
+        .map_err(PersistenceError::db("step commit"))?;
+    Ok(outcome)
 }
 
 /// The timer-carrying step's writes on an already-open (deployment-scoped) transaction —
@@ -409,8 +531,8 @@ pub async fn write_step_with_timers_in(
     conn: &mut sqlx::PgConnection,
     step: &StepWrite,
     timer_waits: &[StepTimerWait],
-) -> Result<()> {
-    write_step_in(conn, step).await?;
+) -> Result<StepTaskOutcome> {
+    let outcome = write_step_in(conn, step).await?;
     for timer in timer_waits {
         PgWaitStateStore::record_timer_waiting_in(
             conn,
@@ -422,7 +544,7 @@ pub async fn write_step_with_timers_in(
         )
         .await?;
     }
-    Ok(())
+    Ok(outcome)
 }
 
 // ---- instance migration (P1-8): the one commit shape that spans TWO deployment scopes -------
@@ -819,6 +941,7 @@ type JournalRowColumns = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
     String,
     Option<String>,
 );
@@ -854,8 +977,9 @@ pub async fn carry_instance_journal(
 
     set_deployment_guc(&mut tx, from).await?;
     let journal: Vec<JournalRowColumns> = sqlx::query_as(
-        "SELECT seq, at, event_type, node_id, diagnostic_code, diagnostic_json, payload_json, \
-         spool_ref FROM audit_event WHERE deployment_id = $1 AND instance_id = $2 ORDER BY seq",
+        "SELECT seq, at, event_type, node_id, activity_instance_id, diagnostic_code, \
+         diagnostic_json, payload_json, spool_ref FROM audit_event \
+         WHERE deployment_id = $1 AND instance_id = $2 ORDER BY seq",
     )
     .bind(from.as_str())
     .bind(instance)
@@ -874,8 +998,17 @@ pub async fn carry_instance_journal(
 
     set_deployment_guc(&mut tx, to).await?;
     let mut moved = 0u64;
-    for (seq, at, event_type, node_id, diagnostic_code, diagnostic_json, payload_json, spool_ref) in
-        journal
+    for (
+        seq,
+        at,
+        event_type,
+        node_id,
+        activity_instance_id,
+        diagnostic_code,
+        diagnostic_json,
+        payload_json,
+        spool_ref,
+    ) in journal
     {
         let row = AuditEventRow {
             deployment: to.clone(),
@@ -884,6 +1017,7 @@ pub async fn carry_instance_journal(
             at,
             event_type,
             node_id,
+            activity_instance_id,
             diagnostic_code,
             diagnostic_json,
             payload_json,

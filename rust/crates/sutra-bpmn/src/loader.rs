@@ -17,8 +17,8 @@ use crate::model::{
     Assignment, BoundaryKind, BpmnDataSpelling, BpmnImport, CoveragePath, DataMapping,
     DeclaredVariable, FieldType, Node, ParamBinding, ProcessAudit, ProcessDefinition,
     ProcessModule, SequenceFlow, ShadowedBpmnVariable, StoreAggregateFunction, StoreQuery,
-    StoreQueryAggregate, StoreQueryMode, StoreRead, StoreWrite, ThrowKind, CHANNEL_CALL_PREFIX,
-    STORE_QUERY_DEFAULT_LIMIT, STORE_QUERY_MAX_LIMIT,
+    StoreQueryAggregate, StoreQueryMode, StoreRead, StoreWrite, TaskBinding, ThrowKind,
+    CHANNEL_CALL_PREFIX, STORE_QUERY_DEFAULT_LIMIT, STORE_QUERY_MAX_LIMIT,
 };
 use crate::qbindings::{
     AckMode, AliasBinding, AliasConflict, AuditBinding, AuditCapture, AuditEventScope, CaseEntry,
@@ -586,6 +586,7 @@ impl BpmnModelLoader {
                     )?)
                 }
                 "intermediateCatchEvent" => {
+                    reject_loop_characteristics(fe, "intermediateCatchEvent", id)?;
                     if has_event_definition(fe, "linkEventDefinition") {
                         nodes.push(build_link_catch_event(fe)?);
                     } else if has_event_definition(fe, "timerEventDefinition") {
@@ -597,6 +598,7 @@ impl BpmnModelLoader {
                 // A receive task parks on a message like a catch event, but as an ACTIVITY it
                 // can host boundary events — which is the whole reason to support it.
                 "receiveTask" => {
+                    reject_loop_characteristics(fe, "receiveTask", id)?;
                     let rt_id = required(fe.attr_or_empty("id"), "receiveTask", "id")?;
                     // `@instantiate="true"` makes a receive task a process-INSTANTIATION point,
                     // an alternative to a start event. That is a different contract (it needs
@@ -704,16 +706,48 @@ impl BpmnModelLoader {
                     activity_ids.insert(brt_id);
                 }
                 "userTask" => {
+                    reject_loop_characteristics(fe, "userTask", id)?;
                     let ut_id = required(fe.attr_or_empty("id"), "userTask", "id")?;
                     let channels = scan
                         .channels_by_event_id
                         .get(&ut_id)
                         .cloned()
                         .unwrap_or_default();
+                    let task = parse_task_binding(fe, &ut_id, id)?;
+                    if let Some(binding) = &task {
+                        // A managed task and a channel-driven wait are two completion paths;
+                        // the second would bypass every task permission gate (SF03-D).
+                        if !channels.is_empty() {
+                            return Err(err(
+                                codes::CONFIG_BPMN_TASK_SOURCE_CONFLICT,
+                                format!(
+                                    "<userTask> {ut_id} in process '{id}' declares BOTH \
+                                     <q:task> (managed task — the task API is the only \
+                                     completion path) and <q:source> channels {channels:?}. \
+                                     One node cannot have two completion paths: pick one."
+                                ),
+                            ));
+                        }
+                        if binding.assignee.is_none()
+                            && binding.candidate_users.is_empty()
+                            && binding.candidate_groups.is_empty()
+                        {
+                            return Err(err(
+                                codes::CONFIG_BPMN_TASK_NO_CANDIDATES,
+                                format!(
+                                    "<userTask> {ut_id} in process '{id}' declares <q:task> \
+                                     with no @assignee, @candidateUsers or @candidateGroups — \
+                                     nobody could ever claim it, so the instance would park \
+                                     forever. Name at least one way to reach the task."
+                                ),
+                            ));
+                        }
+                    }
                     nodes.push(Node::UserTask {
                         id: ut_id.clone(),
                         name: non_blank(fe.attr_or_empty("name")),
                         channels,
+                        task,
                     });
                     activity_ids.insert(ut_id);
                 }
@@ -941,6 +975,22 @@ impl BpmnModelLoader {
                          <q:retry>; a retry parks a durable TIMER wait and the inline \
                          sub-process runners cannot park mid-scope. Model the retried task at \
                          the top level of the process.",
+                        sp.local,
+                        n.id()
+                    ),
+                ));
+            }
+            // A managed `<q:task>` userTask inside an inline sub-process runner cannot create
+            // its durable task row mid-scope — the sub-state's park never reaches the top-level
+            // step commit. Fail closed at load rather than park a task nobody can see.
+            if matches!(n, Node::UserTask { task: Some(_), .. }) {
+                return Err(err(
+                    codes::CONFIG_BPMN_TASK_NOT_APPLICABLE,
+                    format!(
+                        "<{}> '{sp_id}' in process '{parent_id}' contains '{}', a managed \
+                         <q:task> userTask; inline sub-process runners cannot create the \
+                         durable human_task row mid-scope. Model the task at the top level \
+                         of the process.",
                         sp.local,
                         n.id()
                     ),
@@ -1655,6 +1705,112 @@ fn build_sequence_flow(sf: &XmlElement) -> Result<SequenceFlow, SutraError> {
         target_ref: target,
         condition,
     })
+}
+
+/// Loop characteristics on a node the loader does not wrap would be silently
+/// dropped — a wait-state node cannot be multi-instance or standard-looped
+/// here (the executor's `execute_inner` has no wait frontier of its own), so
+/// refuse them at load instead of parking forever or iterating invisibly.
+fn reject_loop_characteristics(
+    fe: &XmlElement,
+    kind: &str,
+    process_id: &str,
+) -> Result<(), SutraError> {
+    for lc in [
+        "multiInstanceLoopCharacteristics",
+        "standardLoopCharacteristics",
+    ] {
+        if fe.child_ns(BPMN_NS, lc).is_some() {
+            return Err(err(
+                codes::CONFIG_BPMN_UNSUPPORTED_ELEMENT,
+                format!(
+                    "<bpmn:{kind}> '{}' in process '{process_id}' declares \
+                     <bpmn:{lc}>; looped {kind} is not supported",
+                    fe.attr_or_empty("id")
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Parse the `<q:task>` managed-task binding on a `<userTask>` (SF03-A). At most one
+/// `<q:task>` element is allowed; every attribute is optional raw text (literal or
+/// `${…}`). `@priority` must be an integer 0–100 or an expression; `@dueDate` /
+/// `@followUpDate` must be an RFC 3339 literal or an expression — anything else fails closed.
+fn parse_task_binding(
+    fe: &XmlElement,
+    task_id: &str,
+    process_id: &str,
+) -> Result<Option<TaskBinding>, SutraError> {
+    let mut found: Option<&XmlElement> = None;
+    for ext in fe.children_ns(BPMN_NS, "extensionElements") {
+        for task in ext.children_ns(Q_NS, "task") {
+            if found.replace(task).is_some() {
+                return Err(err(
+                    codes::CONFIG_BPMN_TASK_NOT_APPLICABLE,
+                    format!(
+                        "<userTask> {task_id} in process '{process_id}' declares <q:task> \
+                         more than once — one managed-task binding per node."
+                    ),
+                ));
+            }
+        }
+    }
+    let Some(task) = found else {
+        return Ok(None);
+    };
+    let split_list = |attr: &str| -> Vec<String> {
+        task.attr_or_empty(attr)
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let priority = non_blank(task.attr_or_empty("priority"));
+    if let Some(p) = &priority {
+        let ok = is_expression(p) || p.parse::<i64>().is_ok_and(|n| (0..=100).contains(&n));
+        if !ok {
+            return Err(err(
+                codes::CONFIG_BPMN_TASK_INVALID,
+                format!(
+                    "<q:task> on <userTask> {task_id} in process '{process_id}' has \
+                     @priority '{p}' — expected an integer 0–100 or a `${{…}}` FEEL expression."
+                ),
+            ));
+        }
+    }
+    for (attr, label) in [("dueDate", "@dueDate"), ("followUpDate", "@followUpDate")] {
+        if let Some(v) = non_blank(task.attr_or_empty(attr)) {
+            if !is_expression(&v)
+                && time::OffsetDateTime::parse(&v, &time::format_description::well_known::Rfc3339)
+                    .is_err()
+            {
+                return Err(err(
+                    codes::CONFIG_BPMN_TASK_INVALID,
+                    format!(
+                        "<q:task> on <userTask> {task_id} in process '{process_id}' has \
+                         {label} '{v}' — expected an RFC 3339 timestamp or a `${{…}}` FEEL \
+                         expression."
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(Some(TaskBinding {
+        assignee: non_blank(task.attr_or_empty("assignee")),
+        candidate_users: split_list("candidateUsers"),
+        candidate_groups: split_list("candidateGroups"),
+        priority,
+        due_date: non_blank(task.attr_or_empty("dueDate")),
+        follow_up_date: non_blank(task.attr_or_empty("followUpDate")),
+    }))
+}
+
+/// Whether a `<q:task>`/binding attribute value is a ``${…}` FEEL expression (vs a literal).
+fn is_expression(value: &str) -> bool {
+    value.trim().starts_with("${") && value.trim().ends_with('}')
 }
 
 /// Wrap an activity carrying loop characteristics in the matching marker node.

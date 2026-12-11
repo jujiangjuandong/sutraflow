@@ -30,6 +30,8 @@
 //! | `sutra.var.<name>` | per variable (string form at v2/v3; TYPED from v4 — see below) |
 //! | `sutra.coverage.<pathId>` | per declared path with counter > 0 |
 //! | `sutra.retry.<nodeId>` | per `<q:retry>` task with failed attempts > 0 |
+//! | `sutra.activationSeq` | when > 0 — the activity-instance high-water (SF02) |
+//! | `sutra.waitAct.<nodeId>` | per parked wait node's `activity_instance_id` |
 //!
 //! Transient variables are NEVER serialized — the caller simply omits them from
 //! [`InstanceSnapshot::variables`]; there is no key to suppress here.
@@ -151,6 +153,18 @@ const K_RETRY_PREFIX: &str = "sutra.retry.";
 /// namespace with `sutra.retry.` (`retryWait` ≠ `retry` + `.`), so neither decoder can claim
 /// the other's keys.
 const K_RETRY_WAIT_PREFIX: &str = "sutra.retryWait.";
+/// The per-instance ACTIVATION high-water behind `activity_instance_id`
+/// (`<instance_id>:<seq>`) — the SF02 execution-identity ADR. Written only when > 0, so a
+/// snapshot of an instance that never activated a node (or predates the feature) is
+/// byte-identical to the form it had before. Same open-keyed Properties rationale as
+/// [`K_RETRY_PREFIX`]: no migration, absent reads as 0, and the resume seeds the executor's
+/// counter back from it so minted ids stay unique across suspend/resume and restart.
+const K_ACTIVATION_SEQ: &str = "sutra.activationSeq";
+/// Per parked wait node, the `activity_instance_id` it parked under — the durable half that
+/// lets a resume report the SAME activity on `NODE_LEFT` (and, later, fence a late relay to
+/// the activity that actually waited). Open-keyed like [`K_RETRY_PREFIX`]: absent = the wait
+/// predates activity identity, which reads as "no binding" rather than failing a resume.
+const K_WAIT_ACT_PREFIX: &str = "sutra.waitAct.";
 /// The migration-stable crypto anchor — the `keyId` (tenant label) used to derive the
 /// DEK and build the AAD for this snapshot's `sutra.enc.` values. Written ONLY when at least one
 /// value is encrypted; stored plaintext (it is not secret) so `read`/`load` rebuilds the cipher
@@ -195,6 +209,13 @@ pub struct InstanceSnapshot {
     /// Round-tripped verbatim so a FAILED instance keeps naming its cause across reads.
     failure_code: String,
     failure_detail: String,
+    /// The activity-instance high-water (`sutra.activationSeq`) — how many
+    /// `activity_instance_id`s (`<instance_id>:<seq>`) this instance has minted. `0` on a
+    /// snapshot written before activity identity existed.
+    activation_seq: u64,
+    /// Per parked wait node, the `activity_instance_id` it parked under
+    /// (`sutra.waitAct.<nodeId>`).
+    wait_activity: BTreeMap<String, String>,
 }
 
 /// Routing keys peeked from persisted bytes without resuming (mirrors
@@ -304,6 +325,8 @@ impl InstanceSnapshot {
             retry_backoff: BTreeMap::new(),
             failure_code: String::new(),
             failure_detail: String::new(),
+            activation_seq: 0,
+            wait_activity: BTreeMap::new(),
         }
     }
 
@@ -333,6 +356,8 @@ impl InstanceSnapshot {
             retry_backoff: BTreeMap::new(),
             failure_code: String::new(),
             failure_detail: String::new(),
+            activation_seq: 0,
+            wait_activity: BTreeMap::new(),
         }
     }
 
@@ -412,6 +437,24 @@ impl InstanceSnapshot {
         self
     }
 
+    /// Sets the activity-instance high-water (`sutra.activationSeq`). `0` emits no key.
+    #[must_use]
+    pub fn with_activation_seq(mut self, activation_seq: u64) -> Self {
+        self.activation_seq = activation_seq;
+        self
+    }
+
+    /// Sets the per-wait-node `activity_instance_id` bindings (`sutra.waitAct.<nodeId>`).
+    /// Empty bindings are dropped — a wait with no recorded activity emits no key.
+    #[must_use]
+    pub fn with_wait_activity(mut self, wait_activity: BTreeMap<String, String>) -> Self {
+        self.wait_activity = wait_activity
+            .into_iter()
+            .filter(|(_, activity)| !activity.trim().is_empty())
+            .collect();
+        self
+    }
+
     /// Decodes snapshot bytes with no cipher — every generation, as long as nothing is encrypted.
     /// Absent keys default per the decode contract. A snapshot carrying `sutra.enc.` (encrypted)
     /// values requires [`read_encrypted`](Self::read_encrypted) with a cipher — `read` fails closed
@@ -466,6 +509,7 @@ impl InstanceSnapshot {
         let mut coverage = BTreeMap::new();
         let mut retry_attempts = BTreeMap::new();
         let mut retry_backoff = BTreeMap::new();
+        let mut wait_activity = BTreeMap::new();
         for (key, value) in map {
             if let Some(name) = key.strip_prefix(K_VAR_PREFIX) {
                 variables.insert(name.to_owned(), decode_value(value));
@@ -509,6 +553,12 @@ impl InstanceSnapshot {
                 if attempts > 0 {
                     retry_attempts.insert(node_id.to_owned(), attempts);
                 }
+            } else if let Some(node_id) = key.strip_prefix(K_WAIT_ACT_PREFIX) {
+                // A blank binding reads as "no recorded activity" — the wait still resumes,
+                // it just cannot name its original activation on NODE_LEFT.
+                if !value.trim().is_empty() {
+                    wait_activity.insert(node_id.to_owned(), value.trim().to_owned());
+                }
             }
         }
 
@@ -517,6 +567,7 @@ impl InstanceSnapshot {
             .cloned()
             .unwrap_or_else(|| STATUS_RUNNING.to_owned());
         let audit_seq = get(K_AUDIT_SEQ).trim().parse::<u32>().unwrap_or(0);
+        let activation_seq = get(K_ACTIVATION_SEQ).trim().parse::<u64>().unwrap_or(0);
         let mut sensitive = split_list(&get(K_SENSITIVE));
         sensitive.sort_unstable();
         sensitive.dedup();
@@ -536,6 +587,8 @@ impl InstanceSnapshot {
             retry_backoff,
             failure_code: get(K_FAILURE_CODE),
             failure_detail: get(K_FAILURE_DETAIL),
+            activation_seq,
+            wait_activity,
         })
     }
 
@@ -566,6 +619,7 @@ impl InstanceSnapshot {
         let completed = self.completed_nodes.join(",");
         let waiting = self.waiting_nodes.join(",");
         let audit_seq = self.audit_seq.to_string();
+        let activation_seq = self.activation_seq.to_string();
         let sensitive = self.sensitive.join(",");
         let coverage: Vec<(String, String)> = self
             .coverage
@@ -584,6 +638,12 @@ impl InstanceSnapshot {
             .iter()
             .filter(|(_, code)| !code.trim().is_empty())
             .map(|(node, code)| (format!("{K_RETRY_WAIT_PREFIX}{node}"), code.clone()))
+            .collect();
+        let wait_activities: Vec<(String, String)> = self
+            .wait_activity
+            .iter()
+            .filter(|(_, activity)| !activity.trim().is_empty())
+            .map(|(node, activity)| (format!("{K_WAIT_ACT_PREFIX}{node}"), activity.clone()))
             .collect();
 
         // The generation is decided BEFORE any value is rendered: it selects the value encoding,
@@ -651,6 +711,9 @@ impl InstanceSnapshot {
         if self.audit_seq > 0 {
             entries.push((K_AUDIT_SEQ, audit_seq.as_str()));
         }
+        if self.activation_seq > 0 {
+            entries.push((K_ACTIVATION_SEQ, activation_seq.as_str()));
+        }
         if !self.sensitive.is_empty() {
             entries.push((K_SENSITIVE, sensitive.as_str()));
         }
@@ -669,6 +732,9 @@ impl InstanceSnapshot {
             entries.push((k.as_str(), v.as_str()));
         }
         for (k, v) in &retry_waits {
+            entries.push((k.as_str(), v.as_str()));
+        }
+        for (k, v) in &wait_activities {
             entries.push((k.as_str(), v.as_str()));
         }
         for (k, v) in &var_pairs {
@@ -1057,6 +1123,18 @@ impl InstanceSnapshot {
     /// code). See [`with_retry_backoff`](Self::with_retry_backoff).
     pub fn retry_backoff(&self) -> &BTreeMap<String, String> {
         &self.retry_backoff
+    }
+
+    /// The activity-instance high-water (`sutra.activationSeq`); 0 on a snapshot that
+    /// predates activity identity or an instance that never activated a node.
+    pub fn activation_seq(&self) -> u64 {
+        self.activation_seq
+    }
+
+    /// Per parked wait node, the `activity_instance_id` it parked under
+    /// (`sutra.waitAct.<nodeId>`). See [`with_wait_activity`](Self::with_wait_activity).
+    pub fn wait_activity(&self) -> &BTreeMap<String, String> {
+        &self.wait_activity
     }
 
     /// The fatal step's diagnostic code on a FAILED snapshot; empty otherwise.

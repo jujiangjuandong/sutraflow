@@ -329,7 +329,7 @@ impl ExternalTaskStore for PgExternalTaskStore {
         let sql = format!(
             "SELECT {COLUMNS} FROM external_task WHERE deployment_id = $1 AND task_id = $2"
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(deployment.as_str())
             .bind(task_id)
             .fetch_optional(&mut *tx)

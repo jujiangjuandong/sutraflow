@@ -450,24 +450,34 @@ def par009():
     for t in fb.tasks(iid):
         fb.complete(t["id"])
     run.checks.record("fb.runtime_gone", fb.runtime_gone(iid), "404")
-    # SutraFlow
-    sid, waits = sutra_wait_for(run, su, "par9-start",
-                                {"e2eId": e2e, "parentVal": "P"}, e2e)
-    run.checks.record("su.inner_wait", waits == ["InnerWait"], f"{waits}")
+    # SutraFlow — scoped waits are unsupported (SF02-B): the engine must fail
+    # EXPLICITLY (INSTANCE_FAILED / refused inbound + diagnostic), never bypass
+    # the wait silently. A first-pass failure leaves no live alias, so
+    # correlate via the audit spool like PAR-010.
+    marker = su.audit_marker()
+    st, _ = su.post("par9-start", {"e2eId": e2e, "parentVal": "P"})
+    run.checks.record("su.post_par9-start_refused_or_2xx",
+                      st == 500 or 200 <= st < 300, f"HTTP {st}")
+    sid = poll(lambda: su.instance_started_since(su.deployment_id, marker), 20)
+    run.checks.record("su.instance_found", bool(sid), f"iid={sid}")
     if sid:
-        st, _ = su.post("par9-inner", {"e2eId": e2e, "innerSecret": "I"})
-        run.checks.record("su.resume_inner_2xx", 200 <= st < 300, f"HTTP {st}")
-        w2 = poll(lambda: su.wait_node_ids(sid) or None, 15)
-        obs["su_parent_wait"] = w2
-        run.checks.record("su.reaches_parent_wait",
-                          w2 in (["ParentWait"], ["ParentWaitLeak"]), f"{w2}")
-        run.checks.record("su.no_scope_leak", w2 == ["ParentWait"],
-                          f"waits={w2} (ParentWaitLeak means `inner` leaked to parent scope)")
-        st, _ = su.post("par9-parent", {"e2eId": e2e})
-        run.checks.record("su.resume_parent_2xx", 200 <= st < 300, f"HTTP {st}")
-        sutra_terminal_wait(run, su, sid)
+        ok = poll(lambda: su.failed(sid), 20)
+        run.checks.record("su.explicit_failure", bool(ok),
+                          "INSTANCE_FAILED (scoped wait unsupported)")
+        diag = psql(AUDIT_DB,
+                    "SELECT coalesce(diagnostic_code,'')||' '||"
+                    "coalesce(diagnostic_json,'') FROM audit_event "
+                    f"WHERE instance_id='{sid}' AND event_type='INSTANCE_FAILED' "
+                    "LIMIT 1")
+        obs["su_diagnostic"] = diag
+        run.checks.record("su.failure_code_present",
+                          "WAIT.UNSUPPORTED_CONTEXT" in diag, f"code={diag}")
         seq = su.audit_seq(sid)
         obs["su_audit"] = seq
+        run.checks.record("su.no_silent_bypass",
+                          "NODE_ENTERED:ParentWait" not in seq
+                          and "INSTANCE_COMPLETED" not in seq,
+                          f"{seq}")
     run.observations["observations"] = obs
     fb.cleanup()
     return run.finish()
@@ -539,8 +549,17 @@ def par010():
 def par011():
     run = Run("PAR-011", "MI userTask unsupported (real behavior)")
     fb, su = Flowable(run.checks), Sutra(run.checks)
+    sutra_usable = True
     try:
         su.deploy_package(PKG_SRC / "par011-mi-user")
+    except InfraFailure as e:
+        # SF02-B: loop characteristics on a wait-state node are rejected at
+        # package/deploy time — an explicit error, which is the required
+        # behavior for an unsupported capability.
+        sutra_usable = False
+        run.checks.record("su.explicit_rejection", True, f"{e}")
+        run.observations["sutra_rejection"] = str(e)
+    try:
         fb_fixture(run, fb, "par011-mi-user.bpmn20.xml")
     except InfraFailure as e:
         run.log(f"INFRA FAIL setup: {e}")
@@ -554,7 +573,12 @@ def par011():
     run.checks.record("fb.two_mi_tasks", keys == ["MIUser", "MIUser"], f"{keys}")
     fb.complete_all(iid)
     run.checks.record("fb.runtime_gone", fb.runtime_gone(iid), "404")
-    # SutraFlow: must fail EXPLICITLY (INSTANCE_FAILED), never silently skip
+    if not sutra_usable:
+        run.observations["observations"] = obs
+        fb.cleanup()
+        return run.finish()
+    # SutraFlow fallback (pre-SF02-B engine): must fail EXPLICITLY
+    # (INSTANCE_FAILED), never silently skip or park forever.
     st, _ = su.post("par11-start", {"e2eId": e2e})
     run.checks.record("su.start_2xx", 200 <= st < 300, f"HTTP {st}")
     sid = poll(lambda: su.instance_by_alias(e2e), 20)
@@ -574,10 +598,13 @@ def par011():
         seq = su.audit_seq(sid)
         obs["su_audit"] = seq
         diag = psql(AUDIT_DB,
-                    "SELECT diagnostic_code FROM audit_event WHERE instance_id="
-                    f"'{sid}' AND event_type='INSTANCE_FAILED' LIMIT 1")
+                    "SELECT coalesce(diagnostic_code,'')||' '||"
+                    "coalesce(diagnostic_json,'') FROM audit_event "
+                    f"WHERE instance_id='{sid}' AND event_type='INSTANCE_FAILED' "
+                    "LIMIT 1")
         obs["su_failure_code"] = diag
-        run.checks.record("su.failure_code_present", bool(diag), f"code={diag}")
+        run.checks.record("su.failure_code_present", bool(diag.strip()),
+                          f"code={diag}")
     run.observations["observations"] = obs
     fb.cleanup()
     return run.finish()

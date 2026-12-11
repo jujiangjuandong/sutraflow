@@ -18,7 +18,7 @@ time = { workspace = true }
 # Only to name the SPI's uniform spawn signature types (`Option<PgPool>`, `Handle`); dapr uses
 # neither a datasource nor a spawn runtime (push-based over the shared HTTP listener, like the
 # HTTP transport). Same sqlx build as the rest of the tree so the `PgPool` type matches.
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }
 tokio = { version = "1", features = ["rt"] }
 
 [dev-dependencies]

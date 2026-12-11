@@ -1,0 +1,49 @@
+{
+  "scenario": "HT10",
+  "title": "task-local variables",
+  "run_id": "ht10-20261211-072445-6cdfa83d",
+  "checks": [
+    {
+      "name": "post_htp-start",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht10",
+      "status": "PASS",
+      "detail": "ht10-20261211072445-ae8ae10d"
+    },
+    {
+      "name": "ht10.two_tasks",
+      "status": "PASS",
+      "detail": "2"
+    },
+    {
+      "name": "ht10.nodes_resolved",
+      "status": "PASS",
+      "detail": "{'TaskA': 'ea02117d-e87d-4bb1-a9ae-0a1e80268ad0', 'TaskB': 'bda1d7d8-dfd2-4b1b-ab6d-b7a31c54a77d'}"
+    },
+    {
+      "name": "ht10.put_vars",
+      "status": "PASS",
+      "detail": "HTTP 200 {'variables': {'reviewNote': 'looks-good', 'round': 1}}"
+    },
+    {
+      "name": "ht10.get_vars",
+      "status": "PASS",
+      "detail": "{'round': 1, 'reviewNote': 'looks-good'}"
+    },
+    {
+      "name": "ht10.isolated_from_tB",
+      "status": "PASS",
+      "detail": "{}"
+    },
+    {
+      "name": "ht10.ineligible_write_403",
+      "status": "PASS",
+      "detail": "HTTP 403"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

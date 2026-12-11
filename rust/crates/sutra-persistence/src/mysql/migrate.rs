@@ -64,7 +64,10 @@ pub async fn apply_migrations(
             continue;
         }
         for statement in split_statements(&script.sql) {
-            if let Err(e) = sqlx::raw_sql(&statement).execute(&mut *conn).await {
+            if let Err(e) = sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *conn)
+                .await
+            {
                 let mut msg = String::new();
                 let _ = write!(
                     msg,

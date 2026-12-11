@@ -1,0 +1,142 @@
+{
+  "run_id": "par001-20261204-054243-41cb524b",
+  "e2e_flowable": "PAR001-par001-20261204-054243-41cb524b",
+  "e2e_sutra": "PAR001-par001-20261204-054243-41cb524b-S",
+  "flowable_base": "http://127.0.0.1:18081/flowable-rest/service",
+  "sutra_base": "http://127.0.0.1:18080",
+  "flowable_store": "H2 (flowable-rest:8.0.0 default)",
+  "sutra_store": "PostgreSQL 16 (sutraflow-postgres:15432)",
+  "flowable8": {
+    "deployment_id": "86943cec-efa5-11f1-a992-0242ac110008",
+    "process_instance_id": "8698348f-efa5-11f1-a992-0242ac110008",
+    "tasks_at_wait": [
+      {
+        "id": "86983495-efa5-11f1-a992-0242ac110008",
+        "taskDefinitionKey": "approve",
+        "name": "Approve"
+      }
+    ],
+    "historic": {
+      "state": "completed",
+      "endActivityId": "end",
+      "endTime": "2026-12-04T05:42:43.220Z"
+    },
+    "deployment_cleanup_http": 204
+  },
+  "sutraflow": {
+    "instance_id": "abb013e7-5b81-4b45-bbc9-67751ceedd3a",
+    "audit_history": [
+      "INSTANCE_STARTED",
+      "NODE_LEFT:StartEvent_Request",
+      "NODE_ENTERED:UserTask_AwaitDecision",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "NODE_LEFT:UserTask_AwaitDecision",
+      "NODE_LEFT:EndEvent_Done",
+      "INSTANCE_COMPLETED"
+    ]
+  },
+  "checks": [
+    {
+      "name": "preflight.flowable_reachable",
+      "status": "PASS",
+      "detail": "GET -> HTTP 200"
+    },
+    {
+      "name": "preflight.sutra_reachable",
+      "status": "PASS",
+      "detail": "GET -> HTTP 200"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.wait_single_task",
+      "status": "PASS",
+      "detail": "HTTP 200, 1 task(s)"
+    },
+    {
+      "name": "flowable.wait_node_is_approve",
+      "status": "PASS",
+      "detail": "taskDefinitionKey='approve' (expected 'approve')"
+    },
+    {
+      "name": "flowable.complete_http",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "flowable.exited_runtime",
+      "status": "PASS",
+      "detail": "GET runtime/process-instances -> HTTP 404 (expected 404)"
+    },
+    {
+      "name": "flowable.history_completed",
+      "status": "PASS",
+      "detail": "state='completed'"
+    },
+    {
+      "name": "flowable.history_end_node",
+      "status": "PASS",
+      "detail": "endActivityId='end'"
+    },
+    {
+      "name": "flowable.history_approve_executed",
+      "status": "PASS",
+      "detail": "HTTP 200, approve endTime='2026-12-04T05:42:43.218Z'"
+    },
+    {
+      "name": "sutra.request_http_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.instance_registered",
+      "status": "PASS",
+      "detail": "instance_id=abb013e7-5b81-4b45-bbc9-67751ceedd3a"
+    },
+    {
+      "name": "sutra.wait_row",
+      "status": "PASS",
+      "detail": "waiting_event='UserTask_AwaitDecision|approval-hold|WAITING|MESSAGE'"
+    },
+    {
+      "name": "sutra.decision_http_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.terminal_at_set",
+      "status": "PASS",
+      "detail": "instance_state.terminal_at NOT NULL"
+    },
+    {
+      "name": "sutra.waiting_records_cleaned",
+      "status": "PASS",
+      "detail": "WAITING rows remaining=0"
+    },
+    {
+      "name": "sutra.alias_retired",
+      "status": "PASS",
+      "detail": "alias_index.live='f' (expected 'f')"
+    },
+    {
+      "name": "sutra.audit_history_complete",
+      "status": "PASS",
+      "detail": "missing=[] seq=['INSTANCE_STARTED', 'NODE_LEFT:StartEvent_Request', 'NODE_ENTERED:UserTask_AwaitDecision', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_LEFT:UserTask_AwaitDecision', 'NODE_LEFT:EndEvent_Done', 'INSTANCE_COMPLETED']"
+    },
+    {
+      "name": "sutra.audit_history_ordered",
+      "status": "PASS",
+      "detail": "required events precede INSTANCE_COMPLETED in seq order"
+    }
+  ],
+  "result": "PASS"
+}

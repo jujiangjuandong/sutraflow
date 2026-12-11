@@ -1,0 +1,105 @@
+{
+  "scenario": "PAR-010",
+  "title": "parallel+sequential multi-instance",
+  "run_id": "par-010-20261211-072226-a2ae892f",
+  "observations": {
+    "fb_state": "completed",
+    "fb_end": "End",
+    "fb_MIPar_count": 3,
+    "fb_MISeq_count": 2,
+    "su_audit": [
+      "INSTANCE_STARTED",
+      "NODE_ENTERED:Start",
+      "NODE_LEFT:Start",
+      "NODE_ENTERED:MIPar",
+      "NODE_LEFT:MIPar",
+      "NODE_ENTERED:MIPar",
+      "NODE_LEFT:MIPar",
+      "NODE_ENTERED:MIPar",
+      "NODE_LEFT:MIPar",
+      "NODE_ENTERED:MISeq",
+      "NODE_LEFT:MISeq",
+      "NODE_ENTERED:MISeq",
+      "NODE_LEFT:MISeq",
+      "NODE_ENTERED:End",
+      "NODE_LEFT:End",
+      "INSTANCE_COMPLETED"
+    ],
+    "su_MIPar_entered": 3,
+    "su_MISeq_entered": 2
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par010-mi.sutra -> dep-46e578dc877cd9318ca3adac"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.runtime_gone",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "fb.completed",
+      "status": "PASS",
+      "detail": "state=completed"
+    },
+    {
+      "name": "fb.mi_par_3_execs",
+      "status": "PASS",
+      "detail": "MIPar historic activities=3"
+    },
+    {
+      "name": "fb.mi_seq_2_execs",
+      "status": "PASS",
+      "detail": "MISeq historic activities=2"
+    },
+    {
+      "name": "su.start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "su.instance_found",
+      "status": "PASS",
+      "detail": "iid=d1ccff52-ec3b-4bc2-876d-cef4ea8a3e26"
+    },
+    {
+      "name": "su.terminal",
+      "status": "PASS",
+      "detail": "terminal_at, row gone, or INSTANCE_COMPLETED"
+    },
+    {
+      "name": "su.not_failed",
+      "status": "PASS",
+      "detail": "INSTANCE_FAILED absent"
+    },
+    {
+      "name": "su.mi_par_iterations",
+      "status": "PASS",
+      "detail": "NODE_ENTERED MIPar=3 want 3"
+    },
+    {
+      "name": "su.mi_seq_iterations",
+      "status": "PASS",
+      "detail": "NODE_ENTERED MISeq=2 want 2"
+    },
+    {
+      "name": "su.end_node",
+      "status": "PASS",
+      "detail": "['INSTANCE_STARTED', 'NODE_ENTERED:Start', 'NODE_LEFT:Start', 'NODE_ENTERED:MIPar', 'NODE_LEFT:MIPar', 'NODE_ENTERED:MIPar', 'NODE_LEFT:MIPar', 'NODE_ENTERED:MIPar', 'NODE_LEFT:MIPar', 'NODE_ENTERED:MISeq', 'NODE_LEFT:MISeq', 'NODE_ENTERED:MISeq', 'NODE_LEFT:MISeq', 'NODE_ENTERED:End', 'NODE_LEFT:End', 'INSTANCE_COMPLETED']"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

@@ -679,6 +679,7 @@ fn wait_state_column_matches_engine() {
             id: id("n"),
             name: None,
             channels: vec![],
+            task: None,
         },
         Node::MessageCatchEvent {
             id: id("n"),

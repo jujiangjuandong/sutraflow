@@ -11,6 +11,7 @@ mod dead_letter;
 mod deployment_archive;
 mod external_task;
 mod fixture;
+mod human_task;
 mod inbox;
 mod inflight;
 mod instance;

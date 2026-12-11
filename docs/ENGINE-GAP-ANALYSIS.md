@@ -31,6 +31,17 @@ via Identity Provider SPI (new `sutra-identity-spi` crate — users/groups are
 external by principle §2.1). API: `/sutra/tasks/*` (query/claim/complete/…)
 mirroring Flowable TaskService semantics, not its REST paths.
 
+**SF03 update (2026-12-08):** implemented on `agent/sf03-a-human-task-entity`
+as designed — `human_task` table in the engine DB (not a separate identity
+crate; the SPI is `TaskIdentityProvider` in `sutra-engine`, `inventory`-
+pluggable with a claims-only default), `<q:task>` binding on `userTask`,
+task lifecycle in the step-commit transaction, deployment-scoped
+`/deployments/{d}/tasks/*` API, TASK_* audit events. 24/24 live probes pass
+on PostgreSQL 16 (`docs/SF03-HT-PROBE-MATRIX.md`). Still open vs Flowable:
+attachments, task-due scheduler actions, standalone task-cancel verb,
+multi-instance human tasks (D9 — still fails closed), and a full external
+directory behind the IdP SPI (K5/M23 PARTIAL).
+
 ## P0 — Multi-instance depth (SF04)
 
 `MultiInstance` node exists (sequential flag, loopCardinality,
@@ -51,12 +62,32 @@ designing — SF04 starts with a semantic probe suite.
 - `run_multi_instance` is a `for` loop calling `execute_inner` per iteration
   (`executor.rs:4111-4123`) — there is **no concurrent execution fan-out**;
   a parallel MI is silently serialized inside one token pass.
-- `execute_inner` (`executor.rs:4291-4328`) accepts only ServiceTask /
+- `execute_inner` (`executor.rs`) accepts only ServiceTask /
   ScriptTask / ManualTask / CallActivity / SubProcess. `UserTask` hits the
   `other =>` fatal arm — it **fails closed** (good) but means **no persisted
   multi-instance human-task execution exists at all**. Any SF03 human-task
   design must therefore introduce real per-instance activity identity first
   (SF02-02), not assume the MI loop can host tasks.
+
+**SF04-A update (2026-12-09):** design accepted-for-implementation in
+`docs/SF04-MULTI-INSTANCE-ADR.md`. Core decision: the wait frontier becomes
+`(node_id, activity_instance_id)`-keyed (the `waiting_event` activity column
+deferred in SF02-B §6 is now required — MI is its consumer), an MI runtime
+record lives in the snapshot, and parallel MI fans out N independently
+parkable iterations. `sequential` becomes honored via `max_active = 1` on the
+same record. Still open per the ADR: dynamic add/remove (SF05), voting
+semantics, LoopDataOutputRef.
+
+**SF02-B update (2026-12-04):** `activity_instance_id` now exists — every
+node activation mints `<instance_id>:<activation_seq>`, each MI/loop
+iteration reports its own `NODE_ENTERED`/`NODE_LEFT` under a distinct id
+(PAR-010 parity: 3+2 vs Flowable), and the id persists through the snapshot
+(`sutra.activationSeq`, `sutra.waitAct.*`), audit spool/SQL/OTel. Still
+open: `sequential` remains parsed-but-unwired (all iterations still run
+inline serially — no concurrent fan-out), `waiting_event` carries no
+activity column yet, and MI `userTask`/`receiveTask`/catch-event loops are
+rejected at load (`SUTRA.CONFIG.BPMN.UNSUPPORTED_ELEMENT`) rather than
+parked.
 
 ## P0 — Dynamic migration depth (SF05)
 

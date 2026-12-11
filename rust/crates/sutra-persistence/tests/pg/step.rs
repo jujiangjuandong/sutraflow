@@ -70,6 +70,7 @@ fn step(instance_id: Uuid) -> StepWrite {
         resolved_waits: vec![],
         withdrawn_call_nodes: Vec::new(),
         inbox_seen: Vec::new(),
+        tasks: Vec::new(),
         aliases: vec![StepAlias {
             alias_name: "loanId".to_owned(),
             alias_value: "L-1".to_owned(),
@@ -343,6 +344,7 @@ async fn wait_to_wait_step_resolves_prior_frontier_and_writes_next() {
         resolved_waits: vec!["waitApproval".to_owned()],
         withdrawn_call_nodes: Vec::new(),
         inbox_seen: Vec::new(),
+        tasks: Vec::new(),
         aliases: vec![],
         subjects: vec![],
         outbox: vec![],
@@ -434,6 +436,7 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
         resolved_waits: vec![],
         withdrawn_call_nodes: Vec::new(),
         inbox_seen: Vec::new(),
+        tasks: Vec::new(),
         aliases: vec![],
         subjects: vec![],
         outbox: vec![call_request.clone(), other_send],
@@ -469,6 +472,7 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
         resolved_waits: vec!["Call".to_owned(), "Call#timeout".to_owned()],
         withdrawn_call_nodes: vec!["Call".to_owned()],
         inbox_seen: Vec::new(),
+        tasks: Vec::new(),
         aliases: vec![],
         outbox: vec![],
         ..park.clone()
@@ -515,6 +519,7 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
         resolved_waits: vec!["Call".to_owned()],
         withdrawn_call_nodes: Vec::new(),
         inbox_seen: Vec::new(),
+        tasks: Vec::new(),
         aliases: vec![],
         outbox: vec![fresh_request],
         ..park.clone()
@@ -691,5 +696,130 @@ async fn reviving_a_unique_key_another_instance_owns_is_a_collision() {
     assert_eq!(
         aliases.find_live(&dep_a(), "turn", "T-1").await.unwrap(),
         Some(second)
+    );
+}
+
+// ===== SF03-A: managed human-task writes ride the step commit =====
+
+use sutra_persistence::step::StepTaskWrite;
+use sutra_persistence::stores::{NewHumanTask, PgHumanTaskStore, TASK_OPEN};
+
+fn new_human_task(instance_id: Uuid) -> NewHumanTask {
+    NewHumanTask {
+        instance_id,
+        process_id: "loan".into(),
+        process_version: "1".into(),
+        node_id: "Review".into(),
+        activity_instance_id: format!("{instance_id}:1"),
+        name: "Review".into(),
+        assignee: None,
+        candidate_users: vec!["ann".into()],
+        candidate_groups: vec![],
+        priority: 50,
+        due_date: None,
+        follow_up_date: None,
+        tenant_id: "t1".into(),
+    }
+}
+
+/// HT13's persistence half: the task row and the parked snapshot are ONE commit — after the
+/// step, both exist; there is no window where the instance parked without its task.
+#[ignore = "docker"]
+#[tokio::test]
+async fn step_creates_the_managed_task_row_atomically_with_the_snapshot() {
+    let pool = fresh_pool().await;
+    let instance_id = Uuid::new_v4();
+    let mut s = step(instance_id);
+    s.tasks = vec![StepTaskWrite::Create(new_human_task(instance_id))];
+
+    commit_step(&pool, &s).await.unwrap();
+
+    let store = PgHumanTaskStore::new(pool.clone());
+    let tasks = store
+        .list_for_instance(&dep_a(), instance_id)
+        .await
+        .unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].status, TASK_OPEN);
+    assert_eq!(tasks[0].node_id, "Review");
+    assert_eq!(tasks[0].activity_instance_id, format!("{instance_id}:1"));
+}
+
+/// HT14's persistence half: a `Complete` write whose guard matches nothing (task missing,
+/// terminal, or version moved) fails the WHOLE step — the token never advances on a task
+/// that did not actually complete, and no partial rows survive.
+#[ignore = "docker"]
+#[tokio::test]
+async fn a_complete_for_a_missing_task_rolls_back_the_whole_step() {
+    let pool = fresh_pool().await;
+    let instance_id = Uuid::new_v4();
+    let mut s = step(instance_id);
+    s.tasks = vec![StepTaskWrite::Complete {
+        task_id: Uuid::new_v4(),
+        expected_version: None,
+        actor: None,
+    }];
+
+    let err = commit_step(&pool, &s).await.unwrap_err();
+    assert!(
+        matches!(err, PersistenceError::InvalidArgument(_)),
+        "expected InvalidArgument, got {err:?}"
+    );
+
+    // Nothing from the step survived: no snapshot, no waits, no task rows.
+    let instances = PgInstanceStore::new(pool.clone());
+    assert!(instances
+        .load(&dep_a(), instance_id)
+        .await
+        .unwrap()
+        .is_none());
+    let store = PgHumanTaskStore::new(pool.clone());
+    assert!(store
+        .list_for_instance(&dep_a(), instance_id)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// The terminal sweep: `CancelInstance` cancels every open task of the instance inside the
+/// same commit that writes the terminal snapshot (HT15).
+#[ignore = "docker"]
+#[tokio::test]
+async fn cancel_instance_sweep_commits_with_the_terminal_step() {
+    let pool = fresh_pool().await;
+    let instance_id = Uuid::new_v4();
+
+    // First park creates two open tasks.
+    let mut park = step(instance_id);
+    let mut second = new_human_task(instance_id);
+    second.node_id = "Approve".into();
+    second.activity_instance_id = format!("{instance_id}:2");
+    park.tasks = vec![
+        StepTaskWrite::Create(new_human_task(instance_id)),
+        StepTaskWrite::Create(second),
+    ];
+    commit_step(&pool, &park).await.unwrap();
+
+    // The terminal step carries only the sweep.
+    let mut terminal = step(instance_id);
+    terminal.resolved_waits = vec!["waitApproval".to_owned()];
+    terminal.waits = vec![];
+    terminal.tasks = vec![StepTaskWrite::CancelInstance {
+        reason: "INSTANCE_TERMINATED".into(),
+    }];
+    commit_step(&pool, &terminal).await.unwrap();
+
+    let store = PgHumanTaskStore::new(pool.clone());
+    let tasks = store
+        .list_for_instance(&dep_a(), instance_id)
+        .await
+        .unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks.iter().all(|t| t.status == "CANCELLED"), "{tasks:?}");
+    assert!(
+        tasks
+            .iter()
+            .all(|t| t.cancel_reason.as_deref() == Some("INSTANCE_TERMINATED")),
+        "{tasks:?}"
     );
 }

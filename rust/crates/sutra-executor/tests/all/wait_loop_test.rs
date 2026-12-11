@@ -94,6 +94,8 @@ async fn relay(
             &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
+            0,
+            &BTreeMap::new(),
         )
         .await
         .expect("resume runs")
@@ -118,6 +120,8 @@ async fn fire(executor: &TokenExecutor, bpmn: &str, at: &Parked, node: &str) -> 
             &at.waiting,
             &BTreeMap::new(),
             &BTreeMap::new(),
+            &BTreeMap::new(),
+            0,
             &BTreeMap::new(),
         )
         .await
@@ -732,6 +736,8 @@ async fn a_retry_backoff_in_a_later_iteration_re_drives_the_task() {
             &BTreeMap::new(),
             &retry_attempts,
             &BTreeMap::new(),
+            0,
+            &BTreeMap::new(),
         )
         .await
         .unwrap();
@@ -845,4 +851,66 @@ async fn a_resume_reports_the_satisfied_wait_not_the_gateway_in_front_of_it() {
         "the timer resume leaves T and runs the loop body once"
     );
     assert_eq!(counts.get(), 2);
+}
+
+// ---- managed <q:task> emission (SF03-A) -------------------------------------------------------
+
+/// S → Review (userTask with `<q:task candidateUsers="ann,bob" candidateGroups="finance"
+/// priority="75"/>`) → E. The park must surface ONE PendingTask carrying the evaluated
+/// binding and the minted activity_instance_id — the durable row is the step commit's job.
+const MANAGED_TASK: &str = r#"<?xml version="1.0"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:q="urn:sutra:q:1.0">
+  <bpmn:process id="p1">
+    <bpmn:startEvent id="S"/>
+    <bpmn:userTask id="Review" name="Manager review">
+      <bpmn:extensionElements>
+        <q:task candidateUsers="ann,bob" candidateGroups="finance" priority="75"/>
+      </bpmn:extensionElements>
+    </bpmn:userTask>
+    <bpmn:endEvent id="E"/>
+    <bpmn:sequenceFlow id="f1" sourceRef="S" targetRef="Review"/>
+    <bpmn:sequenceFlow id="f2" sourceRef="Review" targetRef="E"/>
+  </bpmn:process>
+</bpmn:definitions>"#;
+
+#[tokio::test]
+async fn a_managed_task_user_task_parks_with_a_pending_task() {
+    let executor = feel_executor(TaskRegistry::new());
+    let result = executor
+        .execute_stateful_from(
+            &proc(MANAGED_TASK, "p1"),
+            vars(&[]),
+            dep(),
+            BTreeMap::new(),
+            None,
+        )
+        .await
+        .expect("first pass runs");
+    let StatefulExecResult::Suspended {
+        waiting_nodes,
+        pending_tasks,
+        wait_activity,
+        ..
+    } = result
+    else {
+        panic!("expected a park at the managed userTask");
+    };
+    assert_eq!(waiting_nodes, ["Review"]);
+    assert_eq!(pending_tasks.len(), 1, "one managed task per park");
+    let task = &pending_tasks[0];
+    assert_eq!(task.node_id, "Review");
+    assert_eq!(task.name, "Manager review");
+    assert_eq!(task.candidate_users, ["ann".to_string(), "bob".to_string()]);
+    assert_eq!(task.candidate_groups, ["finance".to_string()]);
+    assert_eq!(task.priority, 75);
+    assert!(
+        !task.activity_instance_id.is_empty(),
+        "the pending task carries the minted activity identity"
+    );
+    assert_eq!(
+        task.activity_instance_id,
+        wait_activity.get("Review").cloned().unwrap_or_default(),
+        "task and wait share the same activity_instance_id"
+    );
 }

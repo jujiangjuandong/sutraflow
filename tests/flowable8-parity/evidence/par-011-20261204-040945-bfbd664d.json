@@ -1,0 +1,41 @@
+{
+  "scenario": "PAR-011",
+  "title": "MI userTask unsupported (real behavior)",
+  "run_id": "par-011-20261204-040945-bfbd664d",
+  "sutra_rejection": "deployment rejected: FAILED:[SUTRA.DEPLOY.ARCHIVE.CONTENT_INVALID] BPMN entry 'bpmn/par011-mi-user.bpmn' fails to parse: [SUTRA.CONFIG.BPMN.UNSUPPORTED_ELEMENT] <bpmn:userTask> 'MIUser' in process 'par011-mi-user' declares <bpmn:multiInstanceLoopCharacteristics>; looped userTask is not supported",
+  "observations": {
+    "fb_wait": [
+      "MIUser",
+      "MIUser"
+    ]
+  },
+  "checks": [
+    {
+      "name": "su.explicit_rejection",
+      "status": "PASS",
+      "detail": "deployment rejected: FAILED:[SUTRA.DEPLOY.ARCHIVE.CONTENT_INVALID] BPMN entry 'bpmn/par011-mi-user.bpmn' fails to parse: [SUTRA.CONFIG.BPMN.UNSUPPORTED_ELEMENT] <bpmn:userTask> 'MIUser' in process 'par011-mi-user' declares <bpmn:multiInstanceLoopCharacteristics>; looped userTask is not supported"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.two_mi_tasks",
+      "status": "PASS",
+      "detail": "['MIUser', 'MIUser']"
+    },
+    {
+      "name": "fb.runtime_gone",
+      "status": "PASS",
+      "detail": "404"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

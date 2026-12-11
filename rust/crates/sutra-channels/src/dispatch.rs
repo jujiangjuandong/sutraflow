@@ -28,7 +28,7 @@ use sutra_feel::FeelValue;
 use crate::ack::DeferredAckRegistry;
 use crate::bridge::{
     auth_ref_to_json, cloud_event_to_json, new_uuid, AliasRecord, InstanceBridge,
-    InstanceClaimOutcome, OutboxEmission, SuspendedInstance, TimerWaitRecord,
+    InstanceClaimOutcome, OutboxEmission, PendingHumanTask, SuspendedInstance, TimerWaitRecord,
 };
 use crate::capacity::{
     CallSelector, CapacityPoolStore, SlotAcquisition, SlotDirection, SlotRequest,
@@ -225,6 +225,40 @@ pub struct ResolvedResume {
 pub struct RelayReplyContext {
     pub binding: ChannelBinding,
     pub message: InboundMessage,
+}
+
+/// A managed human-task completion driving an instance resume (SF03-B,
+/// `docs/SF03-HUMAN-TASK-ADR.md`). The task API's `complete` operation resolves to this: the
+/// engine claims the instance, verifies it is still parked at the task's activity, runs the
+/// resume pass with the task node satisfied, and commits the task flip INSIDE the same step
+/// transaction as the new frontier — a completed task can never exist without its resume
+/// (HT14), and a repeated complete finds a terminal row and fails the step (HT07).
+#[derive(Debug, Clone)]
+pub struct TaskResumeRequest {
+    /// The instance's pinned deployment (the claim/load key).
+    pub deployment: DeploymentId,
+    /// The parked instance.
+    pub instance_id: String,
+    /// The `human_task.task_id` being completed.
+    pub task_id: String,
+    /// The BPMN node the task parks at (`activity_definition_key`).
+    pub node_id: String,
+    /// The task's `activity_instance_id` — the HT18 fence: when the instance re-entered the
+    /// node since the task was created, the parked activity is a NEWER activation and this
+    /// stale completion must not satisfy it.
+    pub activity_instance_id: Option<String>,
+    /// The caller's optimistic-concurrency token (the task row's `version` at read time).
+    pub expected_version: Option<i32>,
+    /// The completing actor, recorded in the task history.
+    pub actor: Option<String>,
+}
+
+/// The task flip a task-driven resume commits inside its step transaction.
+#[derive(Debug, Clone)]
+pub(crate) struct TaskCompletion {
+    pub task_id: String,
+    pub expected_version: Option<i32>,
+    pub actor: Option<String>,
 }
 
 // The handoff payload crosses shard queues: `Send` data only. `FeelValue` (inside
@@ -2260,6 +2294,9 @@ impl ChannelEngine {
                 retry_attempts,
                 retry_backoff,
                 fresh_waits,
+                activation_seq,
+                wait_activity,
+                pending_tasks,
             } => {
                 // Respond-and-continue: when the pass parked at a `<q:reply continue>`
                 // service task, flush the produced reply to the caller NOW. Built BEFORE the park
@@ -2320,6 +2357,9 @@ impl ChannelEngine {
                                 coverage: coverage_progress.clone(),
                                 retry_attempts: retry_attempts.clone(),
                                 retry_backoff: retry_backoff.clone(),
+                                activation_seq,
+                                wait_activity: wait_activity.clone(),
+                                pending_tasks: pending_tasks.clone(),
                                 pending_timers: timer_waits.clone(),
                                 emissions: Vec::new(),
                                 alias_rows: alias_rows.iter().map(|r| r.record.clone()).collect(),
@@ -2381,6 +2421,11 @@ impl ChannelEngine {
                     // authoritative-from-executor like `retry_attempts`, so it is carried
                     // rather than assumed empty.
                     retry_backoff,
+                    // The executor's activation high-water and wait→activity bindings are
+                    // authoritative from the pass (a first pass seeds both at zero).
+                    activation_seq,
+                    wait_activity,
+                    pending_tasks: pending_human_tasks(&pending_tasks, &binding.labels()),
                     // `on_instance_suspended` has fired synchronously on this thread; the
                     // listener's per-instance seq is now the high-water to persist.
                     audit_seq: self.take_audit_seq(&instance_id),
@@ -3467,6 +3512,8 @@ impl ChannelEngine {
                     &snapshot.coverage,
                     &snapshot.retry_attempts,
                     &snapshot.retry_backoff,
+                    snapshot.activation_seq,
+                    &snapshot.wait_activity,
                     correlation,
                 )
                 .await
@@ -3503,6 +3550,7 @@ impl ChannelEngine {
                     result,
                     reply_to,
                     Some((alias_name.to_string(), alias_value.to_string())),
+                    None,
                 )
                 .await;
             let outcome = match outcome {
@@ -3590,6 +3638,288 @@ impl ChannelEngine {
         result
     }
 
+    /// Complete a managed human task and resume its instance (SF03-B): the task API's
+    /// `complete` path. The same claim → load → guard → pin → executor → commit skeleton as
+    /// the relay/timer resumes, minus every message-delivery concern — no alias rebind, no
+    /// intake variables, no reply. The satisfied node is the task's `node_id`, and the task
+    /// flip rides the SAME step commit as the new frontier (HT14); a repeated complete finds
+    /// a terminal row and fails the step (HT07), and a stale `activity_instance_id` cannot
+    /// satisfy a newer activation of the same node (HT18).
+    pub async fn resume_for_task(
+        &self,
+        request: &TaskResumeRequest,
+    ) -> Result<DispatchOutcome, Diagnostic> {
+        let Some(bridge) = self.bridge.clone() else {
+            return Err(Diagnostic::error(
+                codes::INBOUND_PERSISTENCE_REQUIRED,
+                "a task-completion resume requires the persistence bridge — none is configured",
+            ));
+        };
+        // The API caller awaits the outcome, so the resume may run a synchronous-call chain.
+        self.begin_dispatch(true);
+        if let Some(held) = self.inline_held_guard(&request.instance_id, &request.node_id) {
+            return Err(held);
+        }
+        // Ownership before rehydration — identical discipline to the relay path: two
+        // completions (or a completion racing a relay/timer) must never both execute.
+        match bridge
+            .claim_instance(&request.deployment, &request.instance_id)
+            .await?
+        {
+            InstanceClaimOutcome::Granted => {}
+            InstanceClaimOutcome::HeldByOther => {
+                return if bridge
+                    .load(&request.deployment, &request.instance_id)
+                    .await?
+                    .is_some()
+                {
+                    Err(Diagnostic::error(
+                        codes::RUNTIME_RESUME_CLAIM_HELD,
+                        format!(
+                            "Instance {} is claimed by another replica; this task completion \
+                             refuses to resume it concurrently. Nothing was executed — the \
+                             call is retry-safe.",
+                            request.instance_id
+                        ),
+                    )
+                    .with_attribute("instanceId", &request.instance_id)
+                    .with_attribute("taskId", &request.task_id))
+                } else {
+                    Err(Diagnostic::error(
+                        codes::RUNTIME_RESUME_INSTANCE_NOT_FOUND,
+                        format!(
+                            "No persisted instance {} exists for deployment {}; nothing to \
+                             resume.",
+                            request.instance_id,
+                            request.deployment.value()
+                        ),
+                    ))
+                };
+            }
+        }
+        // Same async release posture as the relay path: every exit that did not release
+        // in-transaction hands the claim back.
+        let released_in_tx = std::cell::Cell::new(false);
+        let body = async {
+            let Some(snapshot) = bridge
+                .load(&request.deployment, &request.instance_id)
+                .await?
+            else {
+                return Err(Diagnostic::error(
+                    codes::RUNTIME_RESUME_INSTANCE_NOT_FOUND,
+                    format!(
+                        "No persisted instance {} exists for deployment {}; nothing to \
+                         resume.",
+                        request.instance_id,
+                        request.deployment.value()
+                    ),
+                ));
+            };
+            if let Some(failed) = Self::instance_failed_guard(&snapshot, &request.instance_id) {
+                return Err(failed);
+            }
+            if let Some(terminal) = Self::instance_terminal_guard(&snapshot, &request.instance_id) {
+                return Err(terminal);
+            }
+            if !snapshot.suspended {
+                return Err(Diagnostic::error(
+                    codes::RUNTIME_RESUME_NOT_SUSPENDED,
+                    format!(
+                        "Instance {} is in state {}, not SUSPENDED; task completion requires \
+                         a parked instance.",
+                        request.instance_id, snapshot.status
+                    ),
+                )
+                .with_attribute(WAIT_PENDING_ATTR, "true"));
+            }
+            // The completion must name a wait the instance is parked at NOW — a task whose
+            // node the token already left (cancelled by a boundary, superseded by a loop
+            // turn) cannot drive a resume.
+            if !snapshot.waiting_nodes.iter().any(|n| n == &request.node_id) {
+                return Err(Diagnostic::error(
+                    codes::RUNTIME_RESUME_NOT_WAITING,
+                    format!(
+                        "Instance {} is not waiting at '{}' (it is parked at {:?}); this \
+                         task completion arrived for a wait the instance already left and is \
+                         refused — nothing was executed.",
+                        request.instance_id, request.node_id, snapshot.waiting_nodes
+                    ),
+                )
+                .with_attribute("instanceId", &request.instance_id)
+                .with_attribute("nodeId", &request.node_id)
+                .with_attribute(WAIT_PENDING_ATTR, "true"));
+            }
+            // HT18: the task row's activity_instance_id must match the activation the
+            // snapshot parked. A mismatch means the node was re-entered after the task was
+            // created — the stale completion must not satisfy the newer activity. Snapshots
+            // written before activity bindings existed carry no entry; the task row's own
+            // unique key still fences those.
+            if let Some(expected) = &request.activity_instance_id {
+                if let Some(bound) = snapshot.wait_activity.get(&request.node_id) {
+                    if bound != expected {
+                        return Err(Diagnostic::error(
+                            codes::RUNTIME_RESUME_NOT_WAITING,
+                            format!(
+                                "Instance {} is parked at '{}' under activity \
+                                 '{bound}', not the task's '{expected}'; this completion \
+                                 names a superseded activation and is refused — nothing was \
+                                 executed.",
+                                request.instance_id, request.node_id
+                            ),
+                        )
+                        .with_attribute("instanceId", &request.instance_id)
+                        .with_attribute("nodeId", &request.node_id)
+                        .with_attribute("activityInstanceId", expected));
+                    }
+                }
+            }
+            // Same fail-closed pin resolution as the timer path.
+            let pinned = if snapshot.deployment_id.trim().is_empty() {
+                request.deployment.clone()
+            } else {
+                DeploymentId::of(&snapshot.deployment_id).map_err(|e| {
+                    Diagnostic::error(
+                        codes::RUNTIME_RESUME_PIN_UNRESOLVABLE,
+                        format!(
+                            "Instance {} carries an unreadable pinned deployment '{}' ({e}); \
+                             the task completion refuses to resume it against deployment {} \
+                             rather than run it on a different definition.",
+                            request.instance_id,
+                            snapshot.deployment_id,
+                            request.deployment.value()
+                        ),
+                    )
+                })?
+            };
+            let Some(process) = self.processes.find_in_module(&pinned, &snapshot.process_id) else {
+                return Err(Diagnostic::error(
+                    codes::RESOLVE_MODULE_NOT_FOUND,
+                    format!(
+                        "task resume of instance {} names process '{}', which is not \
+                         deployed under its pinned deployment {} — that definition is no \
+                         longer registered; the completion fails closed.",
+                        request.instance_id,
+                        snapshot.process_id,
+                        pinned.value()
+                    ),
+                ));
+            };
+            // Labels for the pass's emissions and any task it parks next: the tenant anchor
+            // is the instance's key id (stable across re-parks), the version is the pinned
+            // process's module version.
+            let mut labels = BTreeMap::new();
+            labels.insert("tenant".to_string(), snapshot.key_id.clone());
+            if !process.module_version.is_empty() {
+                labels.insert("version".to_string(), process.module_version.clone());
+            }
+            let mut prior = Variables::new();
+            for (name, value) in &snapshot.variables {
+                prior.insert(name.clone(), value.clone());
+            }
+            let start_node = if snapshot.start_node.trim().is_empty() {
+                None
+            } else {
+                Some(snapshot.start_node.as_str())
+            };
+            self.seed_audit(&request.instance_id, snapshot.audit_seq);
+            let result = match self
+                .executor
+                .resume(
+                    &process,
+                    &request.instance_id,
+                    &snapshot.completed_nodes,
+                    prior,
+                    &request.node_id,
+                    &Variables::new(),
+                    pinned.clone(),
+                    labels.clone(),
+                    start_node,
+                    &snapshot.waiting_nodes,
+                    &snapshot.coverage,
+                    &snapshot.retry_attempts,
+                    &snapshot.retry_backoff,
+                    snapshot.activation_seq,
+                    &snapshot.wait_activity,
+                )
+                .await
+            {
+                Ok(result) => result,
+                Err(e) => {
+                    let d = e.to_diagnostic();
+                    let cause = Diagnostic::error(&d.code, d.message.clone());
+                    if let Some(refusal) = transient_execution_refusal(&cause) {
+                        let _ = self.emissions.drain();
+                        return Err(refusal);
+                    }
+                    self.mark_instance_failed(
+                        &bridge,
+                        &pinned,
+                        &request.instance_id,
+                        &snapshot,
+                        &cause,
+                    )
+                    .await;
+                    return Err(cause);
+                }
+            };
+            let failure_labels = labels.clone();
+            let task_completion = TaskCompletion {
+                task_id: request.task_id.clone(),
+                expected_version: request.expected_version,
+                actor: request.actor.clone(),
+            };
+            let outcome = self
+                .commit_resume_outcome(
+                    &bridge,
+                    labels,
+                    None,
+                    &process,
+                    &snapshot,
+                    &pinned,
+                    &request.deployment,
+                    &request.node_id,
+                    result,
+                    None,
+                    None,
+                    Some(&task_completion),
+                )
+                .await;
+            let outcome = match outcome {
+                Ok(outcome) => outcome,
+                Err(e) => {
+                    return Err(self
+                        .fail_refused_resume(
+                            &bridge,
+                            &process,
+                            &pinned,
+                            &request.instance_id,
+                            &snapshot,
+                            &failure_labels,
+                            e,
+                        )
+                        .await)
+                }
+            };
+            if pinned == request.deployment || matches!(outcome, DispatchOutcome::InlineCalls(_)) {
+                released_in_tx.set(true);
+            }
+            Ok(outcome)
+        };
+        match catch_unwind_completion(body).await {
+            Ok(outcome) => {
+                if !released_in_tx.get() {
+                    release_claim_best_effort(&bridge, &request.deployment, &request.instance_id)
+                        .await;
+                }
+                outcome
+            }
+            Err(panic) => {
+                release_claim_best_effort(&bridge, &request.deployment, &request.instance_id).await;
+                std::panic::resume_unwind(panic);
+            }
+        }
+    }
+
     /// Persist a resume pass's quiescent point (shared by the relay path and the timer
     /// fire): COMPLETED ⇒ terminal step (delete + resolve every wait + retire aliases +
     /// enqueue the step's emissions); SUSPENDED ⇒ re-park step (snapshot + resolved waits
@@ -3613,6 +3943,7 @@ impl ChannelEngine {
         result: StatefulExecResult,
         reply_to: Option<RelayReplyContext>,
         relay_alias: Option<(String, String)>,
+        task_completion: Option<&TaskCompletion>,
     ) -> Result<DispatchOutcome, ResumeCommitError> {
         use ResumeCommitError::{Refused, Transient};
         match result {
@@ -3633,11 +3964,29 @@ impl ChannelEngine {
                 let emissions = to_outbox_emissions(drained, labels, traceparent);
                 // Terminal step: no longer in-flight — drop the row, resolve every wait
                 // point, retire the aliases, enqueue the step's emissions (a completed
-                // instance never lingers; its sends never miss the commit).
-                bridge
-                    .commit_complete(pinned, &instance_id, &emissions)
-                    .await
-                    .map_err(Transient)?;
+                // instance never lingers; its sends never miss the commit). A task-driven
+                // resume flips the task INSIDE this same commit (HT14).
+                match task_completion {
+                    Some(tc) => {
+                        bridge
+                            .commit_task_complete_terminal(
+                                pinned,
+                                &instance_id,
+                                &tc.task_id,
+                                tc.expected_version,
+                                tc.actor.as_deref(),
+                                &emissions,
+                            )
+                            .await
+                            .map_err(Transient)?;
+                    }
+                    None => {
+                        bridge
+                            .commit_complete(pinned, &instance_id, &emissions)
+                            .await
+                            .map_err(Transient)?;
+                    }
+                }
                 // §6.1: a resume pass committed (terminal) on this lane.
                 self.shard_metrics.resumed();
                 // The instance is terminal — free its channel_instance slot (unless the terminal
@@ -3690,6 +4039,9 @@ impl ChannelEngine {
                 retry_attempts,
                 retry_backoff,
                 fresh_waits,
+                activation_seq,
+                wait_activity,
+                pending_tasks,
             } => {
                 // The re-park step carries the emissions collected up to this
                 // quiescent point.
@@ -3737,7 +4089,11 @@ impl ChannelEngine {
                                     retry_attempts,
                                     retry_backoff,
                                     fresh_waits,
+                                    activation_seq,
+                                    wait_activity,
+                                    pending_tasks,
                                     relay_alias,
+                                    task_completion: task_completion.cloned(),
                                 },
                             );
                             // The chain owns its failure handling (`abort_chain`).
@@ -3774,6 +4130,7 @@ impl ChannelEngine {
                         .map_err(Refused)?,
                     None => None,
                 };
+                let pending_task_rows = pending_human_tasks(&pending_tasks, &labels);
                 let emissions = to_outbox_emissions(drained, labels, traceparent);
                 let pv = persisted_variables(
                     &process.declared_variables,
@@ -3803,6 +4160,12 @@ impl ChannelEngine {
                     retry_backoff,
                     // The resume pass re-parked; carry the fresh seq high-water forward.
                     audit_seq: self.take_audit_seq(&instance_id),
+                    // Same authority rule as `audit_seq`: the executor's activation
+                    // high-water and wait→activity bindings are authoritative from the
+                    // pass, seeded from `prior_snapshot` at its start.
+                    activation_seq,
+                    wait_activity,
+                    pending_tasks: pending_task_rows,
                     // Preserve the ORIGINAL keyId (the migration-stable tenant anchor) the
                     // instance was first parked under; the resume path has no channel binding, so
                     // it flows from the loaded prior snapshot (stable across re-parks).
@@ -3825,19 +4188,43 @@ impl ChannelEngine {
                     &aliases,
                     relay_alias.as_ref(),
                 );
-                bridge
-                    .commit_repark_retiring(
-                        pinned,
-                        &instance_id,
-                        &new_snapshot,
-                        &resolved,
-                        &aliases,
-                        &timer_records(&timer_waits),
-                        &emissions,
-                        &retired,
-                    )
-                    .await
-                    .map_err(Transient)?;
+                // A task-driven resume flips the task INSIDE the re-park commit — status and
+                // frontier move together (HT14); a repeated complete finds a terminal row
+                // and fails the step (HT07).
+                match task_completion {
+                    Some(tc) => {
+                        bridge
+                            .commit_task_complete(
+                                pinned,
+                                &instance_id,
+                                &tc.task_id,
+                                tc.expected_version,
+                                tc.actor.as_deref(),
+                                &new_snapshot,
+                                &resolved,
+                                &aliases,
+                                &timer_records(&timer_waits),
+                                &emissions,
+                            )
+                            .await
+                            .map_err(Transient)?;
+                    }
+                    None => {
+                        bridge
+                            .commit_repark_retiring(
+                                pinned,
+                                &instance_id,
+                                &new_snapshot,
+                                &resolved,
+                                &aliases,
+                                &timer_records(&timer_waits),
+                                &emissions,
+                                &retired,
+                            )
+                            .await
+                            .map_err(Transient)?;
+                    }
+                }
                 // §6.1: a resume pass committed (re-park) on this lane.
                 self.shard_metrics.resumed();
                 self.flush_session_releases().await;
@@ -4203,6 +4590,8 @@ impl ChannelEngine {
                         &snapshot.coverage,
                         &snapshot.retry_attempts,
                         &snapshot.retry_backoff,
+                        snapshot.activation_seq,
+                        &snapshot.wait_activity,
                     )
                     .await
             } else if retry_redrive || process.has_continue_reply(&fire.node_id) {
@@ -4221,6 +4610,8 @@ impl ChannelEngine {
                         &snapshot.coverage,
                         &snapshot.retry_attempts,
                         &snapshot.retry_backoff,
+                        snapshot.activation_seq,
+                        &snapshot.wait_activity,
                     )
                     .await
             } else {
@@ -4236,6 +4627,8 @@ impl ChannelEngine {
                         &snapshot.coverage,
                         &snapshot.retry_attempts,
                         &snapshot.retry_backoff,
+                        snapshot.activation_seq,
+                        &snapshot.wait_activity,
                     )
                     .await
             };
@@ -4280,6 +4673,7 @@ impl ChannelEngine {
                     &fire.deployment,
                     &fire.node_id,
                     result,
+                    None,
                     None,
                     None,
                 )
@@ -4477,6 +4871,8 @@ impl ChannelEngine {
                     &snapshot.coverage,
                     &snapshot.retry_attempts,
                     &snapshot.retry_backoff,
+                    snapshot.activation_seq,
+                    &snapshot.wait_activity,
                 )
                 .await;
             let result = match result {
@@ -4514,6 +4910,7 @@ impl ChannelEngine {
                     &fire.deployment,
                     &fire.node_id,
                     result,
+                    None,
                     None,
                     None,
                 )
@@ -5281,6 +5678,8 @@ impl ChannelEngine {
                         &chain.coverage,
                         &chain.retry_attempts,
                         &chain.retry_backoff,
+                        chain.activation_seq,
+                        &chain.wait_activity,
                         correlation,
                     )
                     .await;
@@ -5313,6 +5712,8 @@ impl ChannelEngine {
                         &chain.coverage,
                         &chain.retry_attempts,
                         &chain.retry_backoff,
+                        chain.activation_seq,
+                        &chain.wait_activity,
                     )
                     .await;
                 (boundary, result)
@@ -5342,6 +5743,8 @@ impl ChannelEngine {
                         &chain.coverage,
                         &attempts,
                         &chain.retry_backoff,
+                        chain.activation_seq,
+                        &chain.wait_activity,
                     )
                     .await;
                 (node_id.to_string(), result)
@@ -5397,6 +5800,9 @@ impl ChannelEngine {
                 retry_attempts,
                 retry_backoff,
                 fresh_waits,
+                activation_seq,
+                wait_activity,
+                pending_tasks,
                 ..
             } => {
                 chain.waiting_nodes = waiting_nodes;
@@ -5415,6 +5821,9 @@ impl ChannelEngine {
                 chain.coverage = coverage_progress;
                 chain.retry_attempts = retry_attempts;
                 chain.retry_backoff = retry_backoff;
+                chain.activation_seq = activation_seq;
+                chain.wait_activity = wait_activity;
+                chain.pending_tasks.extend(pending_tasks);
                 chain.pending_timers.extend(timer_waits);
                 chain.audit_seq = chain.audit_seq.max(self.take_audit_seq(&chain.instance_id));
                 // Respond-and-continue reached mid-chain: the caller is still waiting on the
@@ -5493,10 +5902,31 @@ impl ChannelEngine {
             let Some(bridge) = self.bridge.clone() else {
                 return self.abort_chain(chain, no_bridge()).await;
             };
-            if let Err(d) = bridge
-                .commit_complete(&chain.deployment, &chain.instance_id, &rows)
-                .await
+            // A task-driven chain flips the task INSIDE the terminal commit (HT14).
+            let commit_result = match chain
+                .stored
+                .as_ref()
+                .and_then(|st| st.task_completion.as_ref())
             {
+                Some(tc) => {
+                    bridge
+                        .commit_task_complete_terminal(
+                            &chain.deployment,
+                            &chain.instance_id,
+                            &tc.task_id,
+                            tc.expected_version,
+                            tc.actor.as_deref(),
+                            &rows,
+                        )
+                        .await
+                }
+                None => {
+                    bridge
+                        .commit_complete(&chain.deployment, &chain.instance_id, &rows)
+                        .await
+                }
+            };
+            if let Err(d) = commit_result {
                 return self.abort_chain(chain, d).await;
             }
             self.shard_metrics.resumed();
@@ -5616,6 +6046,9 @@ impl ChannelEngine {
             coverage: chain.coverage.clone(),
             retry_attempts: chain.retry_attempts.clone(),
             retry_backoff: chain.retry_backoff.clone(),
+            activation_seq: chain.activation_seq,
+            wait_activity: chain.wait_activity.clone(),
+            pending_tasks: pending_human_tasks(&chain.pending_tasks, &chain.labels()),
             // The chain's own high-water (taken at its last quiescent point) or what the
             // listener still holds, whichever is later.
             audit_seq: chain.audit_seq.max(self.take_audit_seq(&chain.instance_id)),
@@ -5645,19 +6078,40 @@ impl ChannelEngine {
                 &records,
                 stored.relay_alias.as_ref(),
             );
-            if let Err(d) = bridge
-                .commit_repark_retiring(
-                    &chain.deployment,
-                    &chain.instance_id,
-                    &snapshot,
-                    &resolved,
-                    &records,
-                    &timer_records(&chain.pending_timers),
-                    &emissions,
-                    &retired,
-                )
-                .await
-            {
+            // A task-driven chain flips the task INSIDE the re-park commit (HT14).
+            let commit_result = match stored.task_completion.as_ref() {
+                Some(tc) => {
+                    bridge
+                        .commit_task_complete(
+                            &chain.deployment,
+                            &chain.instance_id,
+                            &tc.task_id,
+                            tc.expected_version,
+                            tc.actor.as_deref(),
+                            &snapshot,
+                            &resolved,
+                            &records,
+                            &timer_records(&chain.pending_timers),
+                            &emissions,
+                        )
+                        .await
+                }
+                None => {
+                    bridge
+                        .commit_repark_retiring(
+                            &chain.deployment,
+                            &chain.instance_id,
+                            &snapshot,
+                            &resolved,
+                            &records,
+                            &timer_records(&chain.pending_timers),
+                            &emissions,
+                            &retired,
+                        )
+                        .await
+                }
+            };
+            if let Err(d) = commit_result {
                 return self.abort_chain(chain, d).await;
             }
             self.shard_metrics.resumed();
@@ -6058,6 +6512,9 @@ impl ChannelEngine {
             coverage: pass.coverage_progress,
             retry_attempts: pass.retry_attempts,
             retry_backoff: pass.retry_backoff,
+            activation_seq: pass.activation_seq,
+            wait_activity: pass.wait_activity,
+            pending_tasks: pass.pending_tasks,
             pending_timers: pass.timer_waits,
             emissions: Vec::new(),
             alias_rows: Vec::new(),
@@ -6077,6 +6534,7 @@ impl ChannelEngine {
                 labels,
                 replies,
                 relay_alias: pass.relay_alias,
+                task_completion: pass.task_completion,
             }),
             fresh_waits: pass.fresh_waits,
         })
@@ -6656,6 +7114,14 @@ pub struct InlineChain {
     coverage: BTreeMap<String, u64>,
     retry_attempts: BTreeMap<String, u32>,
     retry_backoff: BTreeMap<String, String>,
+    /// The activation high-water the chain's passes reached (the `sutra.activationSeq`
+    /// seed the next resume continues from).
+    activation_seq: u64,
+    /// The wait→`activity_instance_id` bindings the chain's passes reached.
+    wait_activity: BTreeMap<String, String>,
+    /// Managed `<q:task>` parks the chain's passes emitted (SF03-A) — accumulated across
+    /// passes like `fresh_waits`, mapped to `PendingHumanTask` at the durable park.
+    pending_tasks: Vec<sutra_executor::PendingTask>,
     /// Every timer row still pending (fresh rows of each pass, minus those a resume resolved).
     pending_timers: Vec<TimerWait>,
     /// Emissions that are not synchronous requests — committed with the chain's last step.
@@ -6716,6 +7182,10 @@ struct StoredChain {
     /// The `(name, value)` alias the relay that resumed the instance correlated on, if any —
     /// retired with the satisfied wait it belonged to.
     relay_alias: Option<(String, String)>,
+    /// The managed-task flip this resume commits inside its final step (SF03-B) — `Some`
+    /// only on the task-completion path; the chain's terminal/re-park commit carries it so
+    /// task status and flow state still commit atomically.
+    task_completion: Option<TaskCompletion>,
 }
 
 /// The fields of the resume pass that reached a chain's first synchronous calls.
@@ -6729,8 +7199,12 @@ struct StoredPass {
     coverage_progress: BTreeMap<String, u64>,
     retry_attempts: BTreeMap<String, u32>,
     retry_backoff: BTreeMap<String, String>,
+    activation_seq: u64,
+    wait_activity: BTreeMap<String, String>,
+    pending_tasks: Vec<sutra_executor::PendingTask>,
     fresh_waits: Vec<String>,
     relay_alias: Option<(String, String)>,
+    task_completion: Option<TaskCompletion>,
 }
 
 fn no_bridge() -> Diagnostic {
@@ -7320,6 +7794,32 @@ fn evaluated_alias(alias: &AliasBinding, value: &FeelValue) -> EvaluatedAlias {
 /// the inbound `traceparent` (when the client sent one — [`inbound_traceparent`])
 /// persists for the delivery-span bridge. Timer-fire steps run outside any
 /// channel binding: labels ride empty, no traceparent.
+/// Executor [`sutra_executor::PendingTask`]s → bridge [`PendingHumanTask`]s, stamping the
+/// deployment's package labels (`tenant` / `version`) the executor never sees (SF03-A).
+fn pending_human_tasks(
+    tasks: &[sutra_executor::PendingTask],
+    labels: &BTreeMap<String, String>,
+) -> Vec<PendingHumanTask> {
+    let tenant = labels.get("tenant").cloned().unwrap_or_default();
+    let process_version = labels.get("version").cloned().unwrap_or_default();
+    tasks
+        .iter()
+        .map(|t| PendingHumanTask {
+            node_id: t.node_id.clone(),
+            name: t.name.clone(),
+            activity_instance_id: t.activity_instance_id.clone(),
+            assignee: t.assignee.clone(),
+            candidate_users: t.candidate_users.clone(),
+            candidate_groups: t.candidate_groups.clone(),
+            priority: t.priority,
+            due_date: t.due_date.clone(),
+            follow_up_date: t.follow_up_date.clone(),
+            tenant: tenant.clone(),
+            process_version: process_version.clone(),
+        })
+        .collect()
+}
+
 fn to_outbox_emissions(
     emissions: Vec<sutra_executor::Emission>,
     labels: BTreeMap<String, String>,

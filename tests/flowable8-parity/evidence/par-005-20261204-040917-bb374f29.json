@@ -1,0 +1,107 @@
+{
+  "scenario": "PAR-005",
+  "title": "same node entered twice",
+  "run_id": "par-005-20261204-040917-bb374f29",
+  "observations": {
+    "fb_TaskReview_entries": 2,
+    "su_TaskReview_entries": 2,
+    "su_audit": [
+      "INSTANCE_STARTED",
+      "NODE_LEFT:Start",
+      "NODE_ENTERED:TaskReview",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "NODE_LEFT:TaskReview",
+      "NODE_ENTERED:TaskReview",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "NODE_LEFT:TaskReview",
+      "NODE_LEFT:End",
+      "INSTANCE_COMPLETED"
+    ]
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par005-loop.sutra -> dep-06710d21891e8804b60066f7"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.wait1",
+      "status": "PASS",
+      "detail": "['TaskReview']"
+    },
+    {
+      "name": "fb.wait2_same_node",
+      "status": "PASS",
+      "detail": "['TaskReview']"
+    },
+    {
+      "name": "fb.runtime_gone",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "fb.node_entered_twice",
+      "status": "PASS",
+      "detail": "historic TaskReview count=2"
+    },
+    {
+      "name": "sutra.post_par5-start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.instance_found",
+      "status": "PASS",
+      "detail": "iid=82288520-0940-47fa-aeb1-940517650cf1"
+    },
+    {
+      "name": "su.wait1",
+      "status": "PASS",
+      "detail": "['TaskReview']"
+    },
+    {
+      "name": "su.resume1_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "su.wait2_same_node",
+      "status": "PASS",
+      "detail": "['TaskReview']"
+    },
+    {
+      "name": "su.resume2_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.terminal",
+      "status": "PASS",
+      "detail": "instance_state.terminal_at"
+    },
+    {
+      "name": "su.node_entered_twice",
+      "status": "PASS",
+      "detail": "NODE_ENTERED count=2"
+    },
+    {
+      "name": "su.end_node",
+      "status": "PASS",
+      "detail": "['INSTANCE_STARTED', 'NODE_LEFT:Start', 'NODE_ENTERED:TaskReview', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_LEFT:TaskReview', 'NODE_ENTERED:TaskReview', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_LEFT:TaskReview', 'NODE_LEFT:End', 'INSTANCE_COMPLETED']"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

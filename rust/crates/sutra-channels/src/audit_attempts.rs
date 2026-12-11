@@ -79,6 +79,7 @@ impl OpenAttempt {
             }
             .to_string(),
             node_id: None,
+            activity_instance_id: None,
             diagnostic_code: None,
             diagnostic_json: None,
             payload_json: "{}".to_string(),

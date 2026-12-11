@@ -16,7 +16,7 @@ async fn applies_dialect_migrations_once_and_is_idempotent() {
     // Build an un-migrated sibling database on the suite container.
     let (bootstrap, migrated_db) = fresh_pool_named().await;
     let raw_db = format!("{migrated_db}_raw");
-    sqlx::query(&format!("CREATE DATABASE {raw_db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {raw_db}")))
         .execute(&bootstrap)
         .await
         .unwrap();
@@ -70,10 +70,11 @@ async fn applies_dialect_migrations_once_and_is_idempotent() {
         "timer_schedule",
         "deployment_archive",
     ] {
-        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(count, 0, "{table} exists and is empty in {raw_db}");
     }
 }

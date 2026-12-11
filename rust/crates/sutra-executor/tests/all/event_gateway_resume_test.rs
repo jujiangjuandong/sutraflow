@@ -92,6 +92,8 @@ async fn resume_with(
             &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
+            0,
+            &BTreeMap::new(),
         )
         .await
         .unwrap()

@@ -1,0 +1,34 @@
+{
+  "scenario": "HT23b",
+  "title": "post-SIGKILL consistency",
+  "run_id": "ht23b-20261207-032427-3356bfca",
+  "checks": [
+    {
+      "name": "ht23.task_readable",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht23.claim_after_kill",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht23.no_orphan_open_tasks",
+      "status": "PASS",
+      "detail": "orphans=0"
+    },
+    {
+      "name": "ht23.complete_after_kill",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht23.instance_terminal",
+      "status": "PASS",
+      "detail": ""
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

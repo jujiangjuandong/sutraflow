@@ -1,0 +1,6 @@
+labels:
+  "module": "ht-probe-b"
+  "tenant": "other"
+  "version": "1.0.0"
+engine:
+  minContract: 1

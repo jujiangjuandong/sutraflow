@@ -54,7 +54,7 @@ fn create_database(name: &str) {
         let mut admin = sqlx::PgConnection::connect(&db_url("postgres"))
             .await
             .expect("admin connect");
-        sqlx::raw_sql(&format!("CREATE DATABASE {name}"))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
             .execute(&mut admin)
             .await
             .expect("create database");
@@ -67,7 +67,10 @@ fn query_scalar_i64(db: &str, sql: &str) -> i64 {
         let mut conn = sqlx::PgConnection::connect(&db_url(db))
             .await
             .expect("connect");
-        sqlx::query_scalar(sql).fetch_one(&mut conn).await.unwrap()
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
     })
 }
 
@@ -77,7 +80,10 @@ fn exec_sql(db: &str, sql: &str) {
         let mut conn = sqlx::PgConnection::connect(&db_url(db))
             .await
             .expect("connect");
-        sqlx::raw_sql(sql).execute(&mut conn).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut conn)
+            .await
+            .unwrap();
     });
 }
 

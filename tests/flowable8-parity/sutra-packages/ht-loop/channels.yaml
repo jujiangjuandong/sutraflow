@@ -1,0 +1,19 @@
+channels:
+  - name: htl-start
+    transport: http
+    bind: "POST /channels/htl-start"
+    codec: json
+    auth:
+      scheme: apikey
+      apikey:
+        value: parity-probe-key
+        header: X-Api-Key
+  - name: htl-wait
+    transport: http
+    bind: "POST /channels/htl-wait"
+    codec: json
+    auth:
+      scheme: apikey
+      apikey:
+        value: parity-probe-key
+        header: X-Api-Key

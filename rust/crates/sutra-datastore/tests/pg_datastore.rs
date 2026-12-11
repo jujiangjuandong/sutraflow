@@ -937,7 +937,7 @@ async fn key_query_pages_groups_and_sums_over_the_primary_key() {
     let warm = store.query(&day_query(0, 1, Some(1))).await.unwrap();
     assert!(warm.rows.is_empty());
     let admin = admin_pool(&pg, "sutra").await;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO data_store (store_name, store_key, store_value) \
          SELECT 'events', \
                 'src-' || a || '|2026-10-' || lpad(d::text, 2, '0') || '|' || lpad(s::text, 6, '0'), \
@@ -949,7 +949,7 @@ async fn key_query_pages_groups_and_sums_over_the_primary_key() {
          FROM generate_series(0, {}) a, generate_series(1, {DAYS}) d, generate_series(0, {}) s",
         ACCOUNTS - 1,
         PER_DAY - 1
-    ))
+    )))
     .execute(&admin)
     .await
     .expect("bulk load");
@@ -1075,7 +1075,8 @@ async fn key_query_pages_groups_and_sums_over_the_primary_key() {
     }
     for (sql, with_after) in statements {
         let explain_sql = format!("EXPLAIN {sql}");
-        let mut explain = sqlx::query_scalar::<_, String>(&explain_sql).persistent(false);
+        let mut explain =
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(explain_sql)).persistent(false);
         for value in sutra_datastore::keyquery::binds("events", &explained, with_after) {
             explain = explain.bind(value.to_string());
         }
@@ -1320,7 +1321,7 @@ async fn typed_store_key_query_pages_groups_and_sums_typed_columns() {
         .unwrap();
     assert!(warm.rows.is_empty());
     let admin = admin_pool(&pg, "sutra").await;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO ledger_entries (store_key, account_id, balance, seq_no, frozen, opened_at) \
          SELECT 'acct-' || a || '|' || lpad(s::text, 6, '0'), 'ACC-' || a || '-' || s, \
                 round(((s * 7919) % 100000 + 1) / 100.0, 2), s % 5, s % 3 = 0, \
@@ -1328,7 +1329,7 @@ async fn typed_store_key_query_pages_groups_and_sums_typed_columns() {
          FROM generate_series(0, {}) a, generate_series(0, {}) s",
         TYPED_ACCOUNTS - 1,
         TYPED_PER_ACCOUNT - 1
-    ))
+    )))
     .execute(&admin)
     .await
     .expect("bulk load");
@@ -1543,7 +1544,8 @@ async fn typed_store_key_query_pages_groups_and_sums_typed_columns() {
     }
     for (sql, with_after) in statements {
         let explain_sql = format!("EXPLAIN {sql}");
-        let mut explain = sqlx::query_scalar::<_, String>(&explain_sql).persistent(false);
+        let mut explain =
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(explain_sql)).persistent(false);
         for value in sutra_datastore::keyquery::typed_binds(&explained, with_after) {
             explain = explain.bind(value.to_string());
         }

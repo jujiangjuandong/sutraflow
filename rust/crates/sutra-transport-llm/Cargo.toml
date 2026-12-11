@@ -23,7 +23,7 @@ serde_yaml_ng = "0.10"
 time = { workspace = true }
 # The `llm_job` rows behind `llm.mode: job`. Same sqlx build as the rest of the tree so the
 # SPI's `PgPool` matches.
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }
 # `sync`: the per-channel concurrency semaphore + the poller stop signal; `time`: the call
 # deadline + the poller tick; `macros`: the poller's select.
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
