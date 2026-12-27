@@ -712,6 +712,7 @@ async fn complete_task(
             activity_instance_id: Some(task.activity_instance_id.clone()),
             expected_version,
             actor: Some(principal.user_id.clone()),
+            tenant: Some(task.tenant_id.clone()),
         })
         .await
         .map_err(|d| err_response(StatusCode::CONFLICT, &format!("{}: {}", d.code, d.message)))?;

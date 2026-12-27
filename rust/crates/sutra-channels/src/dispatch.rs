@@ -252,6 +252,9 @@ pub struct TaskResumeRequest {
     pub expected_version: Option<i32>,
     /// The completing actor, recorded in the task history.
     pub actor: Option<String>,
+    /// The completing task row's tenant — the fallback tenant anchor for instances whose
+    /// snapshot predates `sutra.tenant` (the snapshot's own anchor wins when present).
+    pub tenant: Option<String>,
 }
 
 /// The task flip a task-driven resume commits inside its step transaction.
@@ -3817,9 +3820,15 @@ impl ChannelEngine {
             };
             // Labels for the pass's emissions and any task it parks next: the tenant anchor
             // is the instance's key id (stable across re-parks), the version is the pinned
-            // process's module version.
+            // process's module version. Snapshots written before `sutra.tenant` carry no
+            // anchor — the completing task row's own tenant is the fallback.
             let mut labels = BTreeMap::new();
-            labels.insert("tenant".to_string(), snapshot.key_id.clone());
+            let tenant_anchor = if snapshot.key_id.trim().is_empty() {
+                request.tenant.clone().unwrap_or_default()
+            } else {
+                snapshot.key_id.clone()
+            };
+            labels.insert("tenant".to_string(), tenant_anchor);
             if !process.module_version.is_empty() {
                 labels.insert("version".to_string(), process.module_version.clone());
             }

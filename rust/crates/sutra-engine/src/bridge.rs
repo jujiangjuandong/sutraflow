@@ -526,6 +526,9 @@ impl PersistenceBridge {
         .with_retry_backoff(snapshot.retry_backoff.clone())
         .with_activation_seq(snapshot.activation_seq)
         .with_wait_activity(snapshot.wait_activity.clone())
+        // The tenant anchor persists on EVERY snapshot (not only encrypted ones) so a
+        // plaintext re-park's resume still stamps tenant on the tasks/emissions it creates.
+        .with_tenant(snapshot.key_id.clone())
         .with_mi_records(
             snapshot
                 .mi_records
@@ -1295,7 +1298,14 @@ impl InstanceBridge for PersistenceBridge {
         // provider). The keyId itself is carried forward so a re-park re-encrypts under the same
         // migration-stable anchor even though the resume path has no channel binding.
         let raw = RawSnapshot::parse(&row.serialised).map_err(decode_diag)?;
-        let key_id = raw.key_id().unwrap_or_default().to_owned();
+        // `sutra.keyId` exists only on encrypted snapshots; `sutra.tenant` is the anchor every
+        // suspended snapshot carries (SF04-B). Encrypted snapshots still prefer keyId — it is
+        // the value the AAD was built from.
+        let key_id = raw
+            .key_id()
+            .or_else(|| raw.tenant())
+            .unwrap_or_default()
+            .to_owned();
         let decoded = decode_raw_snapshot(self.key_provider.as_deref(), &raw, instance_id)?;
         Ok(Some(SuspendedInstance {
             process_id: decoded.process_id().to_string(),

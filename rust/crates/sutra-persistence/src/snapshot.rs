@@ -176,6 +176,12 @@ const K_MI_PREFIX: &str = "sutra.mi.";
 /// without an external tenant lookup, and it survives a version migration (which changes only
 /// `deployment_id`).
 const K_KEY_ID: &str = "sutra.keyId";
+/// The instance's tenant anchor, persisted on EVERY suspended snapshot — encrypted or not.
+/// `sutra.keyId` only exists when a variable was encrypted, so without this key a plaintext
+/// re-park lost the tenant label and any managed task the resume parked stamped `tenant_id=''`
+/// (SF04-B). A distinct key rather than unconditional `sutra.keyId`: older readers treat
+/// "keyId present" as "encrypted, provider required" and would refuse the snapshot.
+const K_TENANT: &str = "sutra.tenant";
 
 /// The AAD field separator (ASCII Unit Separator) binding a ciphertext to `keyId ⋮ instanceId ⋮
 /// varName`. A byte that cannot occur in a key_id / instance-uuid / variable-name keeps the three
@@ -227,6 +233,10 @@ pub struct InstanceSnapshot {
     /// The executor serializes [`sutra_executor::MiRecord`]; persistence stores the string
     /// verbatim and the bridge decodes it — absent key = no open MI (pre-SF04 snapshots).
     mi_records: BTreeMap<String, String>,
+    /// The instance's tenant anchor (`sutra.tenant`) — carried on every suspended snapshot so a
+    /// resume can stamp the tenant on emissions and managed tasks it parks next. Equal to the
+    /// crypto `keyId` by construction; empty on snapshots written before the key existed.
+    tenant: String,
 }
 
 /// Routing keys peeked from persisted bytes without resuming (mirrors
@@ -339,6 +349,7 @@ impl InstanceSnapshot {
             activation_seq: 0,
             wait_activity: BTreeMap::new(),
             mi_records: BTreeMap::new(),
+            tenant: String::new(),
         }
     }
 
@@ -371,6 +382,7 @@ impl InstanceSnapshot {
             activation_seq: 0,
             wait_activity: BTreeMap::new(),
             mi_records: BTreeMap::new(),
+            tenant: String::new(),
         }
     }
 
@@ -486,6 +498,14 @@ impl InstanceSnapshot {
             .into_iter()
             .filter(|(_, json)| !json.trim().is_empty())
             .collect();
+        self
+    }
+
+    /// Sets the tenant anchor (`sutra.tenant`) persisted on the snapshot. Empty emits no key —
+    /// a snapshot that never carried one stays byte-identical to the pre-tenant form.
+    #[must_use]
+    pub fn with_tenant(mut self, tenant: impl Into<String>) -> Self {
+        self.tenant = tenant.into().trim().to_owned();
         self
     }
 
@@ -640,6 +660,7 @@ impl InstanceSnapshot {
             activation_seq,
             wait_activity,
             mi_records,
+            tenant: get(K_TENANT),
         })
     }
 
@@ -766,6 +787,11 @@ impl InstanceSnapshot {
             if let Some(c) = crypto {
                 entries.push((K_KEY_ID, c.key_id));
             }
+        }
+        // The tenant anchor rides EVERY snapshot that carries one — encrypted or not — so a
+        // plaintext re-park still names its tenant (see [`K_TENANT`]).
+        if !self.tenant.is_empty() {
+            entries.push((K_TENANT, self.tenant.as_str()));
         }
         // Suspended-only keys are emitted only when present, so a non-suspended snapshot
         // writes no vestigial empty keys (byte-determinism).
@@ -1270,6 +1296,12 @@ impl RawSnapshot {
     /// The `sutra.keyId` the snapshot was encrypted under, if any.
     pub fn key_id(&self) -> Option<&str> {
         self.map.get(K_KEY_ID).map(String::as_str)
+    }
+
+    /// The `sutra.tenant` anchor persisted on the snapshot, if any — present on every
+    /// suspended snapshot written since SF04-B, encrypted or not.
+    pub fn tenant(&self) -> Option<&str> {
+        self.map.get(K_TENANT).map(String::as_str)
     }
 
     /// One raw entry (undecoded, still encrypted for a `sutra.enc.` key), whichever container the
