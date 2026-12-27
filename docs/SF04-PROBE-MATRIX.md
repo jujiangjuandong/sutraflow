@@ -15,6 +15,7 @@ Driver: `runners/sf02_probes.py` `par012()`/`par013()`; restart verification:
 |---|---|---|---|---|
 | PAR-012 | Parallel MI (`isSequential=false`, `loopCardinality=2`) over a `<q:task>` userTask | 2 concurrent runtime tasks under the MI activity; each independently claimable/completable; instance parks on both; completing one leaves the other OPEN; `nrOfInstances=2`, `nrOfActive`/`nrOfCompleted` track per completion | 2 `human_task` rows with **distinct** `activity_instance_id`s (`<iid>:2`, `<iid>:3`), both OPEN, both `tenant_id='parity'`; 2 aii-keyed `waiting_event` rows; completing iteration 0 leaves iteration 1 parked; completing both reaches End; audit shows `NODE_ENTERED:MIUser` ×2, single `NODE_LEFT` | **PASS 22/22** — evidence `par-012-20261211-164344-bb3bd1e1.json` |
 | PAR-013 | Sequential MI (`isSequential=true`, `loopCardinality=2`) over a `<q:task>` userTask | exactly 1 active task at a time; iteration 2's task appears only after iteration 1 completes; strict serial order | exactly 1 parked iteration at a time; iteration 1's task/wait minted under a **new** aii only after iteration 0 completes; strict serial order; tenant anchor survives the resume/re-park | **PASS 17/17** — evidence `par-013-20261211-164351-20315275.json` |
+| PAR-014 | Collection-driven parallel MI (`loopDataInputRef` + `inputDataItem`, 3 elements) over a `<q:task>` userTask | one runtime task per collection element | 3 iterations fan out from `payload.items` (element bound as `item`, `loopCounter` implicit); 3 distinct aiis + managed tasks; completing two leaves the third parked; `NODE_ENTERED` ×3 / `NODE_LEFT` ×1 | **PASS 19/19** — evidence `par-014-20261227-033348-12e2f63a.json` |
 
 ## Restart-mid-MI verification (RESTART-MI)
 
@@ -65,6 +66,5 @@ round-trip through the snapshot codec across a real process kill.
 - `loopDataOutputRef` / output collection — not modeled.
 - Timer boundary per-iteration `timer_schedule` rows (ADR Q4) — not yet
   probed.
-- Collection iteration (`loopDataInputRef`) is implemented and unit-tested
-  (`gateways_test`, codec round-trip incl. temporal items) but has no
-  dual-engine probe yet — next probe candidate (PAR-014).
+- Collection iteration (`loopDataInputRef`) is covered by PAR-014
+  (19/19 PASS); `loopDataOutputRef` / output collection remains unmodeled.

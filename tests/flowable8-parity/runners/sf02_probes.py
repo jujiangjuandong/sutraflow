@@ -786,11 +786,102 @@ def par013():
     return run.finish()
 
 
+# ---------------------------------------------------------------- PAR-014
+def par014():
+    """PAR-014 — collection-driven parallel MI userTask: one iteration per
+    element of the start payload's `items` list (loopDataInputRef +
+    inputDataItem)."""
+    run = Run("PAR-014", "collection MI userTask")
+    fb, su = Flowable(run.checks), Sutra(run.checks)
+    try:
+        dep = su.deploy_package(PKG_SRC / "par014-mi-coll")
+        fb_fixture(run, fb, "par014-mi-coll.bpmn20.xml")
+    except InfraFailure as e:
+        run.log(f"INFRA FAIL setup: {e}")
+        return run.finish()
+
+    import ht_jwt
+    import ht_lib
+    api = ht_lib.TaskApi(dep)
+    token = ht_jwt.mint("alice", tenant="parity")
+    items = ["alpha", "beta", "gamma"]
+
+    obs = {}
+    # ---- Flowable reference ----
+    iid_fb = fb.start("par014-mi-coll",
+                      {"e2eId": unique_e2e("PAR014FB"), "items": items})
+    keys = poll(lambda: fb.task_keys(iid_fb) or None, 15)
+    obs["fb_wait"] = keys
+    run.checks.record("fb.three_mi_tasks", keys == ["MIUser"] * 3, f"{keys}")
+    fb.complete_all(iid_fb)
+    run.checks.record("fb.ended", fb.runtime_gone(iid_fb), "404")
+
+    # ---- SutraFlow ----
+    e2e = unique_e2e("PAR014")
+    st, _ = su.post("par14-start", {"e2eId": e2e, "items": items})
+    run.checks.record("su.start_2xx", 200 <= st < 300, f"HTTP {st}")
+    sid = poll(lambda: su.instance_by_alias(e2e), 20)
+    run.checks.record("su.instance_found", bool(sid), f"iid={sid}")
+    if not sid:
+        run.observations["observations"] = obs
+        fb.cleanup()
+        return run.finish()
+
+    waits = poll(lambda: _mi_wait_aiis(su, sid) or None, 20)
+    obs["su_waits"] = waits
+    mi_waits = [w for w in (waits or []) if w[0] == "MIUser"]
+    run.checks.record("su.three_wait_rows", len(mi_waits) == 3, f"{mi_waits}")
+    run.checks.record("su.distinct_aii",
+                      len({w[1] for w in mi_waits}) == 3 and all(w[1] for w in mi_waits),
+                      f"{mi_waits}")
+
+    open_tasks = poll(lambda: _mi_open_tasks(dep, sid) or None, 20)
+    obs["su_tasks"] = open_tasks
+    run.checks.record("su.three_open_tasks", len(open_tasks or []) == 3,
+                      f"{open_tasks}")
+    run.checks.record("su.task_aii_match_waits",
+                      {r[6] for r in (open_tasks or [])}
+                      == {w[1] for w in mi_waits},
+                      f"tasks={[r[6] for r in (open_tasks or [])]} waits={[w[1] for w in mi_waits]}")
+
+    # Complete two iterations; the third must stay parked, then finish.
+    done = set()
+    for t in (open_tasks or [])[:2]:
+        st, _ = api.claim(token, t[0])
+        st, resp = api.complete(token, t[0])
+        run.checks.record(f"su.complete_{t[0][:8]}", st == 200, f"HTTP {st} {resp}")
+        done.add(t[0])
+    time.sleep(1.5)
+    mid = _mi_open_tasks(dep, sid)
+    obs["su_tasks_after_two"] = mid
+    run.checks.record("su.one_task_left",
+                      len(mid) == 1 and mid[0][0] not in done, f"{mid}")
+    waits_mid = _mi_wait_aiis(su, sid)
+    run.checks.record("su.one_wait_left",
+                      len([w for w in waits_mid if w[0] == "MIUser"]) == 1,
+                      f"{waits_mid}")
+    if mid:
+        st, _ = api.claim(token, mid[0][0])
+        st, resp = api.complete(token, mid[0][0])
+        run.checks.record("su.complete_last", st == 200, f"HTTP {st} {resp}")
+    sutra_terminal_wait(run, su, sid)
+    gone = poll(lambda: not _mi_wait_aiis(su, sid), 10)
+    run.checks.record("su.waits_resolved", bool(gone), "no open wait rows")
+    seq = su.audit_seq(sid)
+    obs["su_audit"] = seq
+    run.checks.record("su.enter_x3_left_x1",
+                      seq.count("NODE_ENTERED:MIUser") == 3
+                      and seq.count("NODE_LEFT:MIUser") == 1, f"{seq}")
+    run.observations["observations"] = obs
+    fb.cleanup()
+    return run.finish()
+
+
 SCENARIOS = {
     "PAR-002": par002, "PAR-003": par003, "PAR-004": par004, "PAR-005": par005,
     "PAR-006": par006, "PAR-007": par007, "PAR-008": par008, "PAR-009": par009,
     "PAR-010": par010, "PAR-011": par011,
-    "PAR-012": par012, "PAR-013": par013,
+    "PAR-012": par012, "PAR-013": par013, "PAR-014": par014,
 }
 
 

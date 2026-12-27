@@ -1,0 +1,195 @@
+{
+  "scenario": "PAR-014",
+  "title": "collection MI userTask",
+  "run_id": "par-014-20261227-033258-6b8f59f4",
+  "observations": {
+    "fb_wait": null,
+    "su_waits": [
+      [
+        "MIUser",
+        "9aa34a3b-6073-4ba1-b73b-6baae6201887:2"
+      ],
+      [
+        "MIUser",
+        "9aa34a3b-6073-4ba1-b73b-6baae6201887:3"
+      ],
+      [
+        "MIUser",
+        "9aa34a3b-6073-4ba1-b73b-6baae6201887:4"
+      ]
+    ],
+    "su_tasks": [
+      [
+        "b1962772-612c-460b-bcc2-83fb529b8b97",
+        "OPEN",
+        "",
+        "",
+        "1",
+        "9aa34a3b-6073-4ba1-b73b-6baae6201887",
+        "9aa34a3b-6073-4ba1-b73b-6baae6201887:2",
+        "parity"
+      ],
+      [
+        "af043ac0-076b-434c-9808-f9f79b6f6447",
+        "OPEN",
+        "",
+        "",
+        "1",
+        "9aa34a3b-6073-4ba1-b73b-6baae6201887",
+        "9aa34a3b-6073-4ba1-b73b-6baae6201887:3",
+        "parity"
+      ],
+      [
+        "a8721261-f338-4d5d-89d6-7fec4ed286b6",
+        "OPEN",
+        "",
+        "",
+        "1",
+        "9aa34a3b-6073-4ba1-b73b-6baae6201887",
+        "9aa34a3b-6073-4ba1-b73b-6baae6201887:4",
+        "parity"
+      ]
+    ],
+    "su_tasks_after_two": [
+      [
+        "a8721261-f338-4d5d-89d6-7fec4ed286b6",
+        "OPEN",
+        "",
+        "",
+        "1",
+        "9aa34a3b-6073-4ba1-b73b-6baae6201887",
+        "9aa34a3b-6073-4ba1-b73b-6baae6201887:4",
+        "parity"
+      ]
+    ],
+    "su_audit": [
+      "INSTANCE_STARTED",
+      "NODE_ENTERED:Start",
+      "NODE_LEFT:Start",
+      "NODE_ENTERED:MIUser",
+      "NODE_ENTERED:MIUser",
+      "NODE_ENTERED:MIUser",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "NODE_LEFT:MIUser",
+      "NODE_ENTERED:End",
+      "NODE_LEFT:End",
+      "INSTANCE_COMPLETED",
+      "TASK_CREATED:MIUser",
+      "TASK_CREATED:MIUser",
+      "TASK_CREATED:MIUser",
+      "TASK_CLAIMED:MIUser",
+      "TASK_COMPLETED:MIUser",
+      "TASK_CLAIMED:MIUser",
+      "TASK_COMPLETED:MIUser",
+      "TASK_CLAIMED:MIUser",
+      "TASK_COMPLETED:MIUser"
+    ]
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par014-mi-coll.sutra -> dep-c1d8908b9ca367099fb64c68"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "FAIL",
+      "detail": "HTTP 400"
+    },
+    {
+      "name": "fb.three_mi_tasks",
+      "status": "FAIL",
+      "detail": "None"
+    },
+    {
+      "name": "fb.ended",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "su.start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "su.instance_found",
+      "status": "PASS",
+      "detail": "iid=9aa34a3b-6073-4ba1-b73b-6baae6201887"
+    },
+    {
+      "name": "su.three_wait_rows",
+      "status": "PASS",
+      "detail": "[('MIUser', '9aa34a3b-6073-4ba1-b73b-6baae6201887:2'), ('MIUser', '9aa34a3b-6073-4ba1-b73b-6baae6201887:3'), ('MIUser', '9aa34a3b-6073-4ba1-b73b-6baae6201887:4')]"
+    },
+    {
+      "name": "su.distinct_aii",
+      "status": "PASS",
+      "detail": "[('MIUser', '9aa34a3b-6073-4ba1-b73b-6baae6201887:2'), ('MIUser', '9aa34a3b-6073-4ba1-b73b-6baae6201887:3'), ('MIUser', '9aa34a3b-6073-4ba1-b73b-6baae6201887:4')]"
+    },
+    {
+      "name": "su.three_open_tasks",
+      "status": "PASS",
+      "detail": "[['b1962772-612c-460b-bcc2-83fb529b8b97', 'OPEN', '', '', '1', '9aa34a3b-6073-4ba1-b73b-6baae6201887', '9aa34a3b-6073-4ba1-b73b-6baae6201887:2', 'parity'], ['af043ac0-076b-434c-9808-f9f79b6f6447', 'OPEN', '', '', '1', '9aa34a3b-6073-4ba1-b73b-6baae6201887', '9aa34a3b-6073-4ba1-b73b-6baae6201887:3', 'parity'], ['a8721261-f338-4d5d-89d6-7fec4ed286b6', 'OPEN', '', '', '1', '9aa34a3b-6073-4ba1-b73b-6baae6201887', '9aa34a3b-6073-4ba1-b73b-6baae6201887:4', 'parity']]"
+    },
+    {
+      "name": "su.task_aii_match_waits",
+      "status": "PASS",
+      "detail": "tasks=['9aa34a3b-6073-4ba1-b73b-6baae6201887:2', '9aa34a3b-6073-4ba1-b73b-6baae6201887:3', '9aa34a3b-6073-4ba1-b73b-6baae6201887:4'] waits=['9aa34a3b-6073-4ba1-b73b-6baae6201887:2', '9aa34a3b-6073-4ba1-b73b-6baae6201887:3', '9aa34a3b-6073-4ba1-b73b-6baae6201887:4']"
+    },
+    {
+      "name": "su.complete_b1962772",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': 'b1962772-612c-460b-bcc2-83fb529b8b97', 'deployment': 'dep-c1d8908b9ca367099fb64c68', 'tenantId': 'parity', 'instanceId': '9aa34a3b-6073-4ba1-b73b-6baae6201887', 'processId': 'par014-mi-coll', 'processVersion': '1.0.0', 'nodeId': 'MIUser', 'activityInstanceId': '9aa34a3b-6073-4ba1-b73b-6baae6201887:2', 'name': 'MI item review', 'status': 'COMPLETED', 'assignee': 'alice', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 50, 'dueDate': None, 'followUpDate': None, 'version': 3, 'createdAt': [2026, 361, 3, 33, 14, 868298000, 0, 0, 0], 'claimedAt': [2026, 361, 3, 33, 15, 861585000, 0, 0, 0], 'assignedAt': [2026, 361, 3, 33, 15, 861585000, 0, 0, 0], 'completedAt': [2026, 361, 3, 33, 16, 28283000, 0, 0, 0], 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "su.complete_af043ac0",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': 'af043ac0-076b-434c-9808-f9f79b6f6447', 'deployment': 'dep-c1d8908b9ca367099fb64c68', 'tenantId': 'parity', 'instanceId': '9aa34a3b-6073-4ba1-b73b-6baae6201887', 'processId': 'par014-mi-coll', 'processVersion': '1.0.0', 'nodeId': 'MIUser', 'activityInstanceId': '9aa34a3b-6073-4ba1-b73b-6baae6201887:3', 'name': 'MI item review', 'status': 'COMPLETED', 'assignee': 'alice', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 50, 'dueDate': None, 'followUpDate': None, 'version': 3, 'createdAt': [2026, 361, 3, 33, 14, 868298000, 0, 0, 0], 'claimedAt': [2026, 361, 3, 33, 16, 143024000, 0, 0, 0], 'assignedAt': [2026, 361, 3, 33, 16, 143024000, 0, 0, 0], 'completedAt': [2026, 361, 3, 33, 16, 219401000, 0, 0, 0], 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "su.one_task_left",
+      "status": "PASS",
+      "detail": "[['a8721261-f338-4d5d-89d6-7fec4ed286b6', 'OPEN', '', '', '1', '9aa34a3b-6073-4ba1-b73b-6baae6201887', '9aa34a3b-6073-4ba1-b73b-6baae6201887:4', 'parity']]"
+    },
+    {
+      "name": "su.one_wait_left",
+      "status": "PASS",
+      "detail": "[('MIUser', '9aa34a3b-6073-4ba1-b73b-6baae6201887:4')]"
+    },
+    {
+      "name": "su.complete_last",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': 'a8721261-f338-4d5d-89d6-7fec4ed286b6', 'deployment': 'dep-c1d8908b9ca367099fb64c68', 'tenantId': 'parity', 'instanceId': '9aa34a3b-6073-4ba1-b73b-6baae6201887', 'processId': 'par014-mi-coll', 'processVersion': '1.0.0', 'nodeId': 'MIUser', 'activityInstanceId': '9aa34a3b-6073-4ba1-b73b-6baae6201887:4', 'name': 'MI item review', 'status': 'COMPLETED', 'assignee': 'alice', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 50, 'dueDate': None, 'followUpDate': None, 'version': 3, 'createdAt': [2026, 361, 3, 33, 14, 868298000, 0, 0, 0], 'claimedAt': [2026, 361, 3, 33, 18, 228285000, 0, 0, 0], 'assignedAt': [2026, 361, 3, 33, 18, 228285000, 0, 0, 0], 'completedAt': [2026, 361, 3, 33, 18, 301345000, 0, 0, 0], 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "sutra.terminal",
+      "status": "PASS",
+      "detail": "instance_state.terminal_at"
+    },
+    {
+      "name": "su.waits_resolved",
+      "status": "PASS",
+      "detail": "no open wait rows"
+    },
+    {
+      "name": "su.enter_x3_left_x1",
+      "status": "PASS",
+      "detail": "['INSTANCE_STARTED', 'NODE_ENTERED:Start', 'NODE_LEFT:Start', 'NODE_ENTERED:MIUser', 'NODE_ENTERED:MIUser', 'NODE_ENTERED:MIUser', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_LEFT:MIUser', 'NODE_ENTERED:End', 'NODE_LEFT:End', 'INSTANCE_COMPLETED', 'TASK_CREATED:MIUser', 'TASK_CREATED:MIUser', 'TASK_CREATED:MIUser', 'TASK_CLAIMED:MIUser', 'TASK_COMPLETED:MIUser', 'TASK_CLAIMED:MIUser', 'TASK_COMPLETED:MIUser', 'TASK_CLAIMED:MIUser', 'TASK_COMPLETED:MIUser']"
+    }
+  ],
+  "result": "FAIL",
+  "failed_checks": [
+    "flowable.start_http",
+    "fb.three_mi_tasks"
+  ]
+}

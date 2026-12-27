@@ -131,6 +131,11 @@ class Flowable:
                 t = "integer"
             elif isinstance(value, float):
                 t = "double"
+            elif isinstance(value, (list, dict)):
+                # JSON-typed variable: Flowable's REST API wants the raw JSON
+                # value, not a serialized string (a string reads as a String,
+                # not a Collection, and MI fan-out then sees zero iterations).
+                t = "json"
             else:
                 t = "string"
             out.append({"name": name, "value": value, "type": t})
