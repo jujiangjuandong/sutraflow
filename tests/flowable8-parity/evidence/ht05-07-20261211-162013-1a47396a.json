@@ -1,0 +1,84 @@
+{
+  "scenario": "HT05-07",
+  "title": "non-assignee denied / complete / repeat denied",
+  "run_id": "ht05-07-20261211-162013-1a47396a",
+  "checks": [
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht0506",
+      "status": "PASS",
+      "detail": "ht0506-20261211162013-1d635df0"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=5a690123-2560-4516-afd5-b11ab2881c52"
+    },
+    {
+      "name": "ht05.bob_claim",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht05.non_assignee_complete_403",
+      "status": "PASS",
+      "detail": "HTTP 403"
+    },
+    {
+      "name": "ht05.other_candidate_403",
+      "status": "PASS",
+      "detail": "HTTP 403"
+    },
+    {
+      "name": "ht05.still_assigned_bob",
+      "status": "PASS",
+      "detail": "['acd510d5-4ce5-4db7-bd41-654d477985b0', 'ASSIGNED', 'bob', '', '2', '5a690123-2560-4516-afd5-b11ab2881c52', '5a690123-2560-4516-afd5-b11ab2881c52:2', 'ht']"
+    },
+    {
+      "name": "ht06.complete_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': 'acd510d5-4ce5-4db7-bd41-654d477985b0', 'deployment': 'dep-dd34f68cfabb5d3aeb0cc494', 'tenantId': 'ht', 'instanceId': '5a690123-2560-4516-afd5-b11ab2881c52', 'processId': 'ht-probe', 'processVersion': '1.0.0', 'nodeId': 'Review', 'activityInstanceId': '5a690123-2560-4516-afd5-b11ab2881c52:2', 'name': 'Manager review', 'status': 'COMPLETED', 'assignee': 'bob', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 75, 'dueDate': None, 'followUpDate': None, 'version': 3, 'createdAt': [2026, 345, 16, 20, 13, 935123000, 0, 0, 0], 'claimedAt': [2026, 345, 16, 20, 14, 313873000, 0, 0, 0], 'assignedAt': [2026, 345, 16, 20, 14, 313873000, 0, 0, 0], 'completedAt': [2026, 345, 16, 20, 14, 527536000, 0, 0, 0], 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "sutra.terminal",
+      "status": "PASS",
+      "detail": "instance_state.terminal_at"
+    },
+    {
+      "name": "ht06.instance_terminal",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "ht06.task_completed",
+      "status": "PASS",
+      "detail": "['acd510d5-4ce5-4db7-bd41-654d477985b0', 'COMPLETED', 'bob', '', '3', '5a690123-2560-4516-afd5-b11ab2881c52', '5a690123-2560-4516-afd5-b11ab2881c52:2', 'ht']"
+    },
+    {
+      "name": "ht06.completed_audit",
+      "status": "PASS",
+      "detail": "1"
+    },
+    {
+      "name": "ht07.repeat_complete_409",
+      "status": "PASS",
+      "detail": "HTTP 409"
+    },
+    {
+      "name": "ht07.single_completion",
+      "status": "PASS",
+      "detail": "1"
+    },
+    {
+      "name": "ht07.stale_version_409",
+      "status": "PASS",
+      "detail": "HTTP 409"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

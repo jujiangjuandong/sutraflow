@@ -1,0 +1,132 @@
+{
+  "scenario": "PAR-013",
+  "title": "sequential MI userTask",
+  "run_id": "par-013-20261211-164351-20315275",
+  "observations": {
+    "fb_first_task": [
+      "0b92cefa-f582-11f1-a7a6-0242ac110002"
+    ],
+    "su_waits_initial": [
+      [
+        "MIUser",
+        "b301e355-9202-4e7d-9f7d-0e4a854d61f3:2"
+      ]
+    ],
+    "su_waits_iter1": [
+      [
+        "MIUser",
+        "b301e355-9202-4e7d-9f7d-0e4a854d61f3:3"
+      ]
+    ],
+    "su_audit": [
+      "INSTANCE_STARTED",
+      "NODE_ENTERED:Start",
+      "NODE_LEFT:Start",
+      "NODE_ENTERED:MIUser",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "NODE_ENTERED:MIUser",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "NODE_LEFT:MIUser",
+      "NODE_ENTERED:End",
+      "NODE_LEFT:End",
+      "INSTANCE_COMPLETED",
+      "TASK_CREATED:MIUser",
+      "TASK_CLAIMED:MIUser",
+      "TASK_CREATED:MIUser",
+      "TASK_COMPLETED:MIUser",
+      "TASK_CLAIMED:MIUser",
+      "TASK_COMPLETED:MIUser"
+    ]
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par013-mi-user-seq.sutra -> dep-1375b73791be0f626a7290f2"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.one_task_at_a_time",
+      "status": "PASS",
+      "detail": "[{'assignee': None, 'category': None, 'claimTime': None, 'createTime': '2026-12-11T16:43:51.392Z', 'delegationState': None, 'description': None, 'dueDate': None, 'executionId': '0b92a7e0-f582-11f1-a7a6-0242ac110002', 'executionUrl': 'http://127.0.0.1:18081/flowable-rest/service/runtime/executions/0b92a7e0-f582-11f1-a7a6-0242ac110002', 'formKey': None, 'id': '0b92cefa-f582-11f1-a7a6-0242ac110002', 'name': 'MI review x2 sequential', 'owner': None, 'parentTaskId': None, 'parentTaskUrl': None, 'priority': 50, 'processDefinitionId': 'par013-mi-user-seq:1:0b8c8d57-f582-11f1-a7a6-0242ac110002', 'processDefinitionUrl': 'http://127.0.0.1:18081/flowable-rest/service/repository/process-definitions/par013-mi-user-seq:1:0b8c8d57-f582-11f1-a7a6-0242ac110002', 'processInstanceId': '0b9280c8-f582-11f1-a7a6-0242ac110002', 'processInstanceUrl': 'http://127.0.0.1:18081/flowable-rest/service/runtime/process-instances/0b9280c8-f582-11f1-a7a6-0242ac110002', 'propagatedStageInstanceId': None, 'scopeDefinitionId': None, 'scopeId': None, 'scopeType': None, 'subScopeId': None, 'suspended': False, 'taskDefinitionKey': 'MIUser', 'tenantId': '', 'url': 'http://127.0.0.1:18081/flowable-rest/service/runtime/tasks/0b92cefa-f582-11f1-a7a6-0242ac110002', 'variables': []}]"
+    },
+    {
+      "name": "fb.second_task",
+      "status": "PASS",
+      "detail": "[{'assignee': None, 'category': None, 'claimTime': None, 'createTime': '2026-12-11T16:43:51.437Z', 'delegationState': None, 'description': None, 'dueDate': None, 'executionId': '0b92a7e0-f582-11f1-a7a6-0242ac110002', 'executionUrl': 'http://127.0.0.1:18081/flowable-rest/service/runtime/executions/0b92a7e0-f582-11f1-a7a6-0242ac110002', 'formKey': None, 'id': '0b99acd1-f582-11f1-a7a6-0242ac110002', 'name': 'MI review x2 sequential', 'owner': None, 'parentTaskId': None, 'parentTaskUrl': None, 'priority': 50, 'processDefinitionId': 'par013-mi-user-seq:1:0b8c8d57-f582-11f1-a7a6-0242ac110002', 'processDefinitionUrl': 'http://127.0.0.1:18081/flowable-rest/service/repository/process-definitions/par013-mi-user-seq:1:0b8c8d57-f582-11f1-a7a6-0242ac110002', 'processInstanceId': '0b9280c8-f582-11f1-a7a6-0242ac110002', 'processInstanceUrl': 'http://127.0.0.1:18081/flowable-rest/service/runtime/process-instances/0b9280c8-f582-11f1-a7a6-0242ac110002', 'propagatedStageInstanceId': None, 'scopeDefinitionId': None, 'scopeId': None, 'scopeType': None, 'subScopeId': None, 'suspended': False, 'taskDefinitionKey': 'MIUser', 'tenantId': '', 'url': 'http://127.0.0.1:18081/flowable-rest/service/runtime/tasks/0b99acd1-f582-11f1-a7a6-0242ac110002', 'variables': []}]"
+    },
+    {
+      "name": "fb.ended",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "su.start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "su.instance_found",
+      "status": "PASS",
+      "detail": "iid=b301e355-9202-4e7d-9f7d-0e4a854d61f3"
+    },
+    {
+      "name": "su.one_iteration_parked",
+      "status": "PASS",
+      "detail": "[('MIUser', 'b301e355-9202-4e7d-9f7d-0e4a854d61f3:2')]"
+    },
+    {
+      "name": "su.one_task_initial",
+      "status": "PASS",
+      "detail": "[['e6d8b8bc-632f-475c-918e-92d61cd4362b', 'OPEN', '', '', '1', 'b301e355-9202-4e7d-9f7d-0e4a854d61f3', 'b301e355-9202-4e7d-9f7d-0e4a854d61f3:2', 'parity']]"
+    },
+    {
+      "name": "su.complete_iter0",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': 'e6d8b8bc-632f-475c-918e-92d61cd4362b', 'deployment': 'dep-1375b73791be0f626a7290f2', 'tenantId': 'parity', 'instanceId': 'b301e355-9202-4e7d-9f7d-0e4a854d61f3', 'processId': 'par013-mi-user-seq', 'processVersion': '1.0.0', 'nodeId': 'MIUser', 'activityInstanceId': 'b301e355-9202-4e7d-9f7d-0e4a854d61f3:2', 'name': 'MI review x2 sequential', 'status': 'COMPLETED', 'assignee': 'alice', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 50, 'dueDate': None, 'followUpDate': None, 'version': 3, 'createdAt': [2026, 345, 16, 43, 51, 523865000, 0, 0, 0], 'claimedAt': [2026, 345, 16, 43, 52, 13183000, 0, 0, 0], 'assignedAt': [2026, 345, 16, 43, 52, 13183000, 0, 0, 0], 'completedAt': [2026, 345, 16, 43, 52, 70004000, 0, 0, 0], 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "su.iter1_parked",
+      "status": "PASS",
+      "detail": "[('MIUser', 'b301e355-9202-4e7d-9f7d-0e4a854d61f3:3')] vs aii0=b301e355-9202-4e7d-9f7d-0e4a854d61f3:2"
+    },
+    {
+      "name": "su.iter1_task",
+      "status": "PASS",
+      "detail": "[['b4029d14-b1f0-4be4-8c5c-d586257f4ebc', 'OPEN', '', '', '1', 'b301e355-9202-4e7d-9f7d-0e4a854d61f3', 'b301e355-9202-4e7d-9f7d-0e4a854d61f3:3', 'parity']]"
+    },
+    {
+      "name": "su.not_terminal_yet",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "su.complete_iter1",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': 'b4029d14-b1f0-4be4-8c5c-d586257f4ebc', 'deployment': 'dep-1375b73791be0f626a7290f2', 'tenantId': 'parity', 'instanceId': 'b301e355-9202-4e7d-9f7d-0e4a854d61f3', 'processId': 'par013-mi-user-seq', 'processVersion': '1.0', 'nodeId': 'MIUser', 'activityInstanceId': 'b301e355-9202-4e7d-9f7d-0e4a854d61f3:3', 'name': 'MI review x2 sequential', 'status': 'COMPLETED', 'assignee': 'alice', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 50, 'dueDate': None, 'followUpDate': None, 'version': 3, 'createdAt': [2026, 345, 16, 43, 52, 70004000, 0, 0, 0], 'claimedAt': [2026, 345, 16, 43, 54, 101911000, 0, 0, 0], 'assignedAt': [2026, 345, 16, 43, 54, 101911000, 0, 0, 0], 'completedAt': [2026, 345, 16, 43, 54, 147524000, 0, 0, 0], 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "sutra.terminal",
+      "status": "PASS",
+      "detail": "instance_state.terminal_at"
+    },
+    {
+      "name": "su.node_left_once",
+      "status": "PASS",
+      "detail": "['INSTANCE_STARTED', 'NODE_ENTERED:Start', 'NODE_LEFT:Start', 'NODE_ENTERED:MIUser', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_ENTERED:MIUser', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_LEFT:MIUser', 'NODE_ENTERED:End', 'NODE_LEFT:End', 'INSTANCE_COMPLETED', 'TASK_CREATED:MIUser', 'TASK_CLAIMED:MIUser', 'TASK_CREATED:MIUser', 'TASK_COMPLETED:MIUser', 'TASK_CLAIMED:MIUser', 'TASK_COMPLETED:MIUser']"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

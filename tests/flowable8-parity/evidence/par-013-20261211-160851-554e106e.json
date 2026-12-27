@@ -1,0 +1,129 @@
+{
+  "scenario": "PAR-013",
+  "title": "sequential MI userTask",
+  "run_id": "par-013-20261211-160851-554e106e",
+  "observations": {
+    "fb_first_task": [
+      "2908dd96-f57d-11f1-a7a6-0242ac110002"
+    ],
+    "su_waits_initial": [
+      [
+        "MIUser",
+        "b5377ec4-8752-4c49-9994-ff431cea4c58:2"
+      ]
+    ],
+    "su_waits_iter1": [
+      [
+        "MIUser",
+        "b5377ec4-8752-4c49-9994-ff431cea4c58:3"
+      ]
+    ],
+    "su_audit": [
+      "INSTANCE_STARTED",
+      "NODE_ENTERED:Start",
+      "NODE_LEFT:Start",
+      "NODE_ENTERED:MIUser",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "NODE_ENTERED:MIUser",
+      "INSTANCE_SUSPENDED",
+      "TASK_CREATED:MIUser",
+      "TASK_CLAIMED:MIUser",
+      "TASK_CREATED:MIUser",
+      "TASK_COMPLETED:MIUser"
+    ]
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par013-mi-user-seq.sutra -> dep-1375b73791be0f626a7290f2"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.one_task_at_a_time",
+      "status": "PASS",
+      "detail": "[{'assignee': None, 'category': None, 'claimTime': None, 'createTime': '2026-12-11T16:08:53.336Z', 'delegationState': None, 'description': None, 'dueDate': None, 'executionId': '29088f6c-f57d-11f1-a7a6-0242ac110002', 'executionUrl': 'http://127.0.0.1:18081/flowable-rest/service/runtime/executions/29088f6c-f57d-11f1-a7a6-0242ac110002', 'formKey': None, 'id': '2908dd96-f57d-11f1-a7a6-0242ac110002', 'name': 'MI review x2 sequential', 'owner': None, 'parentTaskId': None, 'parentTaskUrl': None, 'priority': 50, 'processDefinitionId': 'par013-mi-user-seq:1:29024dd3-f57d-11f1-a7a6-0242ac110002', 'processDefinitionUrl': 'http://127.0.0.1:18081/flowable-rest/service/repository/process-definitions/par013-mi-user-seq:1:29024dd3-f57d-11f1-a7a6-0242ac110002', 'processInstanceId': '29086854-f57d-11f1-a7a6-0242ac110002', 'processInstanceUrl': 'http://127.0.0.1:18081/flowable-rest/service/runtime/process-instances/29086854-f57d-11f1-a7a6-0242ac110002', 'propagatedStageInstanceId': None, 'scopeDefinitionId': None, 'scopeId': None, 'scopeType': None, 'subScopeId': None, 'suspended': False, 'taskDefinitionKey': 'MIUser', 'tenantId': '', 'url': 'http://127.0.0.1:18081/flowable-rest/service/runtime/tasks/2908dd96-f57d-11f1-a7a6-0242ac110002', 'variables': []}]"
+    },
+    {
+      "name": "fb.second_task",
+      "status": "PASS",
+      "detail": "[{'assignee': None, 'category': None, 'claimTime': None, 'createTime': '2026-12-11T16:08:53.400Z', 'delegationState': None, 'description': None, 'dueDate': None, 'executionId': '29088f6c-f57d-11f1-a7a6-0242ac110002', 'executionUrl': 'http://127.0.0.1:18081/flowable-rest/service/runtime/executions/29088f6c-f57d-11f1-a7a6-0242ac110002', 'formKey': None, 'id': '2912a19d-f57d-11f1-a7a6-0242ac110002', 'name': 'MI review x2 sequential', 'owner': None, 'parentTaskId': None, 'parentTaskUrl': None, 'priority': 50, 'processDefinitionId': 'par013-mi-user-seq:1:29024dd3-f57d-11f1-a7a6-0242ac110002', 'processDefinitionUrl': 'http://127.0.0.1:18081/flowable-rest/service/repository/process-definitions/par013-mi-user-seq:1:29024dd3-f57d-11f1-a7a6-0242ac110002', 'processInstanceId': '29086854-f57d-11f1-a7a6-0242ac110002', 'processInstanceUrl': 'http://127.0.0.1:18081/flowable-rest/service/runtime/process-instances/29086854-f57d-11f1-a7a6-0242ac110002', 'propagatedStageInstanceId': None, 'scopeDefinitionId': None, 'scopeId': None, 'scopeType': None, 'subScopeId': None, 'suspended': False, 'taskDefinitionKey': 'MIUser', 'tenantId': '', 'url': 'http://127.0.0.1:18081/flowable-rest/service/runtime/tasks/2912a19d-f57d-11f1-a7a6-0242ac110002', 'variables': []}]"
+    },
+    {
+      "name": "fb.ended",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "su.start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "su.instance_found",
+      "status": "PASS",
+      "detail": "iid=b5377ec4-8752-4c49-9994-ff431cea4c58"
+    },
+    {
+      "name": "su.one_iteration_parked",
+      "status": "PASS",
+      "detail": "[('MIUser', 'b5377ec4-8752-4c49-9994-ff431cea4c58:2')]"
+    },
+    {
+      "name": "su.one_task_initial",
+      "status": "PASS",
+      "detail": "[['f400c393-1d69-42f0-8c2f-d5783a859a86', 'OPEN', '', '', '1', 'b5377ec4-8752-4c49-9994-ff431cea4c58', 'b5377ec4-8752-4c49-9994-ff431cea4c58:2', 'parity']]"
+    },
+    {
+      "name": "su.complete_iter0",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': 'f400c393-1d69-42f0-8c2f-d5783a859a86', 'deployment': 'dep-1375b73791be0f626a7290f2', 'tenantId': 'parity', 'instanceId': 'b5377ec4-8752-4c49-9994-ff431cea4c58', 'processId': 'par013-mi-user-seq', 'processVersion': '1.0.0', 'nodeId': 'MIUser', 'activityInstanceId': 'b5377ec4-8752-4c49-9994-ff431cea4c58:2', 'name': 'MI review x2 sequential', 'status': 'COMPLETED', 'assignee': 'alice', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 50, 'dueDate': None, 'followUpDate': None, 'version': 3, 'createdAt': [2026, 345, 16, 8, 53, 510933000, 0, 0, 0], 'claimedAt': [2026, 345, 16, 8, 54, 18392000, 0, 0, 0], 'assignedAt': [2026, 345, 16, 8, 54, 18392000, 0, 0, 0], 'completedAt': [2026, 345, 16, 8, 54, 68837000, 0, 0, 0], 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "su.iter1_parked",
+      "status": "PASS",
+      "detail": "[('MIUser', 'b5377ec4-8752-4c49-9994-ff431cea4c58:3')] vs aii0=b5377ec4-8752-4c49-9994-ff431cea4c58:2"
+    },
+    {
+      "name": "su.iter1_task",
+      "status": "PASS",
+      "detail": "[['7761fce3-4511-4d47-ada0-724b685fd62f', 'OPEN', '', '', '1', 'b5377ec4-8752-4c49-9994-ff431cea4c58', 'b5377ec4-8752-4c49-9994-ff431cea4c58:3', '']]"
+    },
+    {
+      "name": "su.not_terminal_yet",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "su.complete_iter1",
+      "status": "FAIL",
+      "detail": "HTTP 404 {'error': 'task not found'}"
+    },
+    {
+      "name": "sutra.terminal",
+      "status": "FAIL",
+      "detail": "instance_state.terminal_at"
+    },
+    {
+      "name": "su.node_left_once",
+      "status": "FAIL",
+      "detail": "['INSTANCE_STARTED', 'NODE_ENTERED:Start', 'NODE_LEFT:Start', 'NODE_ENTERED:MIUser', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_ENTERED:MIUser', 'INSTANCE_SUSPENDED', 'TASK_CREATED:MIUser', 'TASK_CLAIMED:MIUser', 'TASK_CREATED:MIUser', 'TASK_COMPLETED:MIUser']"
+    }
+  ],
+  "result": "FAIL",
+  "failed_checks": [
+    "su.complete_iter1",
+    "sutra.terminal",
+    "su.node_left_once"
+  ]
+}

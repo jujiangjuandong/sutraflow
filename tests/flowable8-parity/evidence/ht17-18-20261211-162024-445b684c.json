@@ -1,0 +1,54 @@
+{
+  "scenario": "HT17-18",
+  "title": "re-entry identity + stale task",
+  "run_id": "ht17-18-20261211-162024-445b684c",
+  "checks": [
+    {
+      "name": "post_htl-start",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht1718",
+      "status": "PASS",
+      "detail": "ht1718-20261211162024-c53b796e"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=2690d6c4-dc2a-4af2-89df-8b04dc6b2890"
+    },
+    {
+      "name": "ht17.first_complete",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht17.gate_message",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht17.second_task",
+      "status": "PASS",
+      "detail": "['2ee046a5-2f4e-488e-9e58-6f7a5ee9a921']"
+    },
+    {
+      "name": "ht17.new_activity_identity",
+      "status": "PASS",
+      "detail": "2690d6c4-dc2a-4af2-89df-8b04dc6b2890:2 -> 2690d6c4-dc2a-4af2-89df-8b04dc6b2890:4"
+    },
+    {
+      "name": "ht18.stale_task_409",
+      "status": "PASS",
+      "detail": "HTTP 409"
+    },
+    {
+      "name": "ht18.new_task_completes",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

@@ -547,23 +547,23 @@ def par010():
 
 # ---------------------------------------------------------------- PAR-011
 def par011():
-    run = Run("PAR-011", "MI userTask unsupported (real behavior)")
+    """PAR-011 — parallel MI userTask x2. SF02 recorded this as explicitly
+    UNSUPPORTED (load-time rejection); SF04-B made it a real capability, so
+    the probe now asserts the supported behavior — the dedicated per-iteration
+    independence checks live in PAR-012/PAR-013."""
+    run = Run("PAR-011", "parallel MI userTask (SF04-B supported)")
     fb, su = Flowable(run.checks), Sutra(run.checks)
-    sutra_usable = True
     try:
-        su.deploy_package(PKG_SRC / "par011-mi-user")
-    except InfraFailure as e:
-        # SF02-B: loop characteristics on a wait-state node are rejected at
-        # package/deploy time — an explicit error, which is the required
-        # behavior for an unsupported capability.
-        sutra_usable = False
-        run.checks.record("su.explicit_rejection", True, f"{e}")
-        run.observations["sutra_rejection"] = str(e)
-    try:
+        dep = su.deploy_package(PKG_SRC / "par011-mi-user")
         fb_fixture(run, fb, "par011-mi-user.bpmn20.xml")
     except InfraFailure as e:
         run.log(f"INFRA FAIL setup: {e}")
         return run.finish()
+    import ht_jwt
+    import ht_lib
+    api = ht_lib.TaskApi(dep)
+    token = ht_jwt.mint("alice", tenant="parity")
+
     e2e = unique_e2e("PAR011")
     obs = {}
     # Flowable: parallel MI userTask x2 -> two runtime tasks
@@ -573,38 +573,214 @@ def par011():
     run.checks.record("fb.two_mi_tasks", keys == ["MIUser", "MIUser"], f"{keys}")
     fb.complete_all(iid)
     run.checks.record("fb.runtime_gone", fb.runtime_gone(iid), "404")
-    if not sutra_usable:
-        run.observations["observations"] = obs
-        fb.cleanup()
-        return run.finish()
-    # SutraFlow fallback (pre-SF02-B engine): must fail EXPLICITLY
-    # (INSTANCE_FAILED), never silently skip or park forever.
+
+    # SutraFlow: the same model now deploys and parks two iterations.
     st, _ = su.post("par11-start", {"e2eId": e2e})
     run.checks.record("su.start_2xx", 200 <= st < 300, f"HTTP {st}")
     sid = poll(lambda: su.instance_by_alias(e2e), 20)
     run.checks.record("su.instance_found", bool(sid), f"iid={sid}")
     if sid:
-        def settled():
-            return su.failed(sid) or su.terminal(sid)
-        ok = poll(settled, 25)
-        run.checks.record("su.settled", bool(ok), "FAILED or terminal")
-        failed = su.failed(sid)
-        term = su.terminal(sid)
-        obs["su_failed"] = failed
-        obs["su_terminal"] = term
-        run.checks.record("su.explicit_failure", failed and not term,
-                          f"INSTANCE_FAILED={failed} terminal={term} "
-                          "(must error, not silently skip)")
-        seq = su.audit_seq(sid)
-        obs["su_audit"] = seq
-        diag = psql(AUDIT_DB,
-                    "SELECT coalesce(diagnostic_code,'')||' '||"
-                    "coalesce(diagnostic_json,'') FROM audit_event "
-                    f"WHERE instance_id='{sid}' AND event_type='INSTANCE_FAILED' "
-                    "LIMIT 1")
-        obs["su_failure_code"] = diag
-        run.checks.record("su.failure_code_present", bool(diag.strip()),
-                          f"code={diag}")
+        open_tasks = poll(lambda: _mi_open_tasks(dep, sid) or None, 20)
+        obs["su_tasks"] = open_tasks
+        run.checks.record("su.two_open_tasks", len(open_tasks or []) == 2,
+                          f"{open_tasks}")
+        for t in (open_tasks or []):
+            api.claim(token, t[0])
+            st, resp = api.complete(token, t[0])
+            run.checks.record(f"su.complete_{t[0][:8]}", st == 200,
+                              f"HTTP {st} {resp}")
+        sutra_terminal_wait(run, su, sid)
+    run.observations["observations"] = obs
+    fb.cleanup()
+    return run.finish()
+
+
+# ---------------------------------------------------------------- PAR-012
+def _mi_wait_aiis(su, iid):
+    """(node_id, activity_instance_id) pairs of the instance's open wait rows."""
+    out = psql(ENGINE_DB,
+               "SELECT node_id||'|'||activity_instance_id FROM waiting_event "
+               f"WHERE instance_id='{iid}' AND status='WAITING' ORDER BY node_id")
+    return [tuple(l.split("|")) for l in out.splitlines() if l] if out else []
+
+
+def _mi_open_tasks(dep, iid):
+    import ht_lib
+    return [r for r in ht_lib.task_rows(dep)
+            if r[5] == iid and r[1] in ("OPEN", "ASSIGNED")]
+
+
+def par012():
+    """PAR-012 — parallel MI userTask x2: two independent iterations."""
+    run = Run("PAR-012", "parallel MI userTask")
+    fb, su = Flowable(run.checks), Sutra(run.checks)
+    try:
+        dep = su.deploy_package(PKG_SRC / "par012-mi-user-par")
+        fb_fixture(run, fb, "par012-mi-user-par.bpmn20.xml")
+    except InfraFailure as e:
+        run.log(f"INFRA FAIL setup: {e}")
+        return run.finish()
+
+    import ht_jwt
+    import ht_lib
+    api = ht_lib.TaskApi(dep)
+    token = ht_jwt.mint("alice", tenant="parity")
+
+    obs = {}
+    # ---- Flowable reference ----
+    e2e_fb = unique_e2e("PAR012FB")
+    iid_fb = fb.start("par012-mi-user-par", {"e2eId": e2e_fb})
+    keys = poll(lambda: fb.task_keys(iid_fb) or None, 15)
+    obs["fb_wait"] = keys
+    run.checks.record("fb.two_mi_tasks", keys == ["MIUser", "MIUser"], f"{keys}")
+    tids = [t["id"] for t in fb.tasks(iid_fb)]
+    run.checks.record("fb.two_task_ids", len(set(tids)) == 2, f"{tids}")
+    fb.complete(tids[0])
+    mid = poll(lambda: fb.task_keys(iid_fb) or None, 10)
+    obs["fb_after_one"] = mid
+    run.checks.record("fb.one_task_left", mid == ["MIUser"], f"{mid}")
+    fb.complete_all(iid_fb)
+    run.checks.record("fb.ended", fb.runtime_gone(iid_fb), "404")
+
+    # ---- SutraFlow ----
+    e2e = unique_e2e("PAR012")
+    st, _ = su.post("par12-start", {"e2eId": e2e})
+    run.checks.record("su.start_2xx", 200 <= st < 300, f"HTTP {st}")
+    sid = poll(lambda: su.instance_by_alias(e2e), 20)
+    run.checks.record("su.instance_found", bool(sid), f"iid={sid}")
+    if not sid:
+        run.observations["observations"] = obs
+        fb.cleanup()
+        return run.finish()
+
+    waits = poll(lambda: _mi_wait_aiis(su, sid) or None, 20)
+    obs["su_waits"] = waits
+    mi_waits = [w for w in (waits or []) if w[0] == "MIUser"]
+    run.checks.record("su.two_wait_rows", len(mi_waits) == 2, f"{mi_waits}")
+    run.checks.record("su.distinct_aii",
+                      len({w[1] for w in mi_waits}) == 2 and all(w[1] for w in mi_waits),
+                      f"{mi_waits}")
+
+    open_tasks = poll(lambda: _mi_open_tasks(dep, sid) or None, 20)
+    obs["su_tasks"] = open_tasks
+    run.checks.record("su.two_open_tasks", len(open_tasks or []) == 2,
+                      f"{open_tasks}")
+    run.checks.record("su.task_aii_match_waits",
+                      {r[6] for r in (open_tasks or [])}
+                      == {w[1] for w in mi_waits},
+                      f"tasks={[r[6] for r in (open_tasks or [])]} waits={[w[1] for w in mi_waits]}")
+
+    if open_tasks and len(open_tasks) == 2:
+        t0 = open_tasks[0]
+        st, resp = api.claim(token, t0[0])
+        run.checks.record("su.claim_t0", st == 200, f"HTTP {st} {resp}")
+        st, resp = api.complete(token, t0[0])
+        run.checks.record("su.complete_t0", st == 200, f"HTTP {st} {resp}")
+        # The sibling iteration must remain parked — one wait row, one open task.
+        time.sleep(1.5)
+        waits_mid = _mi_wait_aiis(su, sid)
+        obs["su_waits_after_one"] = waits_mid
+        mi_mid = [w for w in waits_mid if w[0] == "MIUser"]
+        run.checks.record("su.one_wait_left", len(mi_mid) == 1
+                          and mi_mid[0][1] != t0[6], f"{mi_mid} vs t0.aii={t0[6]}")
+        still = _mi_open_tasks(dep, sid)
+        obs["su_tasks_after_one"] = still
+        run.checks.record("su.one_task_open",
+                          len(still) == 1 and still[0][0] != t0[0], f"{still}")
+        run.checks.record("su.t0_completed",
+                          (ht_lib.task_row(dep, t0[0]) or [None])[1] == "COMPLETED",
+                          str(ht_lib.task_row(dep, t0[0])))
+        if still:
+            st, _ = api.claim(token, still[0][0])
+            st, resp = api.complete(token, still[0][0])
+            run.checks.record("su.complete_t1", st == 200, f"HTTP {st} {resp}")
+    sutra_terminal_wait(run, su, sid)
+    gone = poll(lambda: not _mi_wait_aiis(su, sid), 10)
+    run.checks.record("su.waits_resolved", bool(gone), "no open wait rows")
+    seq = su.audit_seq(sid)
+    obs["su_audit"] = seq
+    run.checks.record("su.node_left_miuser",
+                      seq.count("NODE_LEFT:MIUser") == 1, f"{seq}")
+    run.observations["observations"] = obs
+    fb.cleanup()
+    return run.finish()
+
+
+# ---------------------------------------------------------------- PAR-013
+def par013():
+    """PAR-013 — sequential MI userTask x2: strict serial iterations."""
+    run = Run("PAR-013", "sequential MI userTask")
+    fb, su = Flowable(run.checks), Sutra(run.checks)
+    try:
+        dep = su.deploy_package(PKG_SRC / "par013-mi-user-seq")
+        fb_fixture(run, fb, "par013-mi-user-seq.bpmn20.xml")
+    except InfraFailure as e:
+        run.log(f"INFRA FAIL setup: {e}")
+        return run.finish()
+
+    import ht_jwt
+    import ht_lib
+    api = ht_lib.TaskApi(dep)
+    token = ht_jwt.mint("alice", tenant="parity")
+
+    obs = {}
+    # ---- Flowable reference ----
+    iid_fb = fb.start("par013-mi-user-seq", {"e2eId": unique_e2e("PAR013FB")})
+    t1 = poll(lambda: fb.tasks(iid_fb) or None, 15)
+    run.checks.record("fb.one_task_at_a_time", len(t1 or []) == 1, f"{t1}")
+    obs["fb_first_task"] = [t.get("id") for t in (t1 or [])]
+    fb.complete(t1[0]["id"])
+    t2 = poll(lambda: fb.tasks(iid_fb) or None, 15)
+    run.checks.record("fb.second_task", len(t2 or []) == 1
+                      and t2[0]["id"] != t1[0]["id"], f"{t2}")
+    fb.complete_all(iid_fb)
+    run.checks.record("fb.ended", fb.runtime_gone(iid_fb), "404")
+
+    # ---- SutraFlow ----
+    e2e = unique_e2e("PAR013")
+    st, _ = su.post("par13-start", {"e2eId": e2e})
+    run.checks.record("su.start_2xx", 200 <= st < 300, f"HTTP {st}")
+    sid = poll(lambda: su.instance_by_alias(e2e), 20)
+    run.checks.record("su.instance_found", bool(sid), f"iid={sid}")
+    if not sid:
+        run.observations["observations"] = obs
+        fb.cleanup()
+        return run.finish()
+
+    waits = poll(lambda: _mi_wait_aiis(su, sid) or None, 20)
+    obs["su_waits_initial"] = waits
+    mi_waits = [w for w in (waits or []) if w[0] == "MIUser"]
+    run.checks.record("su.one_iteration_parked", len(mi_waits) == 1, f"{mi_waits}")
+    open_tasks = poll(lambda: _mi_open_tasks(dep, sid) or None, 20)
+    run.checks.record("su.one_task_initial", len(open_tasks or []) == 1,
+                      f"{open_tasks}")
+
+    if open_tasks and len(open_tasks) == 1:
+        t0 = open_tasks[0]
+        aii0 = t0[6]
+        st, _ = api.claim(token, t0[0])
+        st, resp = api.complete(token, t0[0])
+        run.checks.record("su.complete_iter0", st == 200, f"HTTP {st} {resp}")
+        time.sleep(1.5)
+        # Sequential: iteration 1 must now be parked — exactly one wait + one task,
+        # under a DIFFERENT activity_instance_id, instance still open.
+        waits2 = poll(lambda: (_mi_wait_aiis(su, sid) or None), 15)
+        mi2 = [w for w in (waits2 or []) if w[0] == "MIUser"]
+        obs["su_waits_iter1"] = mi2
+        run.checks.record("su.iter1_parked", len(mi2) == 1
+                          and mi2[0][1] != aii0, f"{mi2} vs aii0={aii0}")
+        open2 = poll(lambda: _mi_open_tasks(dep, sid) or None, 15)
+        run.checks.record("su.iter1_task", len(open2 or []) == 1
+                          and open2[0][6] != aii0, f"{open2}")
+        run.checks.record("su.not_terminal_yet", not su.terminal(sid), "")
+        if open2 and len(open2) == 1:
+            st, _ = api.claim(token, open2[0][0])
+            st, resp = api.complete(token, open2[0][0])
+            run.checks.record("su.complete_iter1", st == 200, f"HTTP {st} {resp}")
+    sutra_terminal_wait(run, su, sid)
+    seq = su.audit_seq(sid)
+    obs["su_audit"] = seq
+    run.checks.record("su.node_left_once", seq.count("NODE_LEFT:MIUser") == 1, f"{seq}")
     run.observations["observations"] = obs
     fb.cleanup()
     return run.finish()
@@ -614,6 +790,7 @@ SCENARIOS = {
     "PAR-002": par002, "PAR-003": par003, "PAR-004": par004, "PAR-005": par005,
     "PAR-006": par006, "PAR-007": par007, "PAR-008": par008, "PAR-009": par009,
     "PAR-010": par010, "PAR-011": par011,
+    "PAR-012": par012, "PAR-013": par013,
 }
 
 
