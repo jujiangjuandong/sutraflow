@@ -653,6 +653,13 @@ impl Node {
             Node::SubProcess { inner, .. } | Node::TransactionSubProcess { inner, .. } => {
                 !inner.is_sync_eligible()
             }
+            // A loop wrapper parks iff its inner activity can park — an MI userTask
+            // suspends one wait binding per iteration, a standard-loop userTask parks
+            // per pass. Without this arm the wrapper hid the wait state and the
+            // process was misclassified sync-eligible.
+            Node::MultiInstance { inner, .. } | Node::StandardLoop { inner, .. } => {
+                inner.is_wait_state()
+            }
             _ => false,
         }
     }

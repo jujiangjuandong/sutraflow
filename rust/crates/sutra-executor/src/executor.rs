@@ -42,7 +42,10 @@ use crate::registry::{
     AuthRef, AuthRefResolverRegistry, DecisionEngineRegistry, DecisionRegistry, ScriptRegistry,
     TaskContextView, TaskError, TaskRegistry, TemplateEngineRegistry, TemplateRegistry,
 };
-use crate::variables::{feel_to_json, feel_to_json_without_nulls, json_to_feel, Variables};
+use crate::variables::{
+    feel_to_json, feel_to_json_without_nulls, json_to_feel, mi_json_to_feel, mi_value_to_json,
+    Variables,
+};
 
 /// Path coverage — the conventional store name a coverage-tracking module declares.
 const COVERAGE_OP_PREFIX: &str = "coverage:";
@@ -115,9 +118,10 @@ pub struct MiIteration {
     /// holds no identity — Flowable allocates executions lazily the same way).
     pub activity_instance_id: String,
     /// The scoped variables injected for this iteration (`loopCounter`, the element
-    /// variable), as canonical FEEL literal strings — restored through the value
-    /// evaluator on resume, exactly like the snapshot's own variable codec degrades.
-    pub vars: BTreeMap<String, String>,
+    /// variable), encoded by [`crate::variables::mi_value_to_json`] — a typed JSON
+    /// round-trip (temporals keep their type through a tag), restored by
+    /// [`crate::variables::mi_json_to_feel`] with no evaluator required.
+    pub vars: BTreeMap<String, serde_json::Value>,
     /// The iteration is finished — ran to completion OR was cancelled by an early
     /// `completionCondition` exit (`completed` tells them apart).
     pub done: bool,
@@ -4377,15 +4381,12 @@ impl TokenExecutor {
                 let mut vars = BTreeMap::new();
                 vars.insert(
                     sutra_bpmn::LOOP_COUNTER_VARIABLE.to_string(),
-                    sutra_feel::value::canonical_string_of(&FeelValue::from(i as i64)),
+                    mi_value_to_json(&FeelValue::from(i as i64)),
                 );
                 if let Some(items) = &collection {
                     if let Some(item) = items.get(i) {
                         if !item.is_null() {
-                            vars.insert(
-                                item_var.to_string(),
-                                sutra_feel::value::canonical_string_of(item),
-                            );
+                            vars.insert(item_var.to_string(), mi_value_to_json(item));
                         }
                     }
                 }
@@ -4477,7 +4478,7 @@ impl TokenExecutor {
         idx: usize,
         state: &mut ExecutionState<'_>,
     ) -> Result<(), Signal> {
-        let scoped: Vec<(String, String)> = state
+        let scoped: Vec<(String, serde_json::Value)> = state
             .mi_records
             .get(node)
             .and_then(|rec| rec.iterations.get(idx))
@@ -4488,12 +4489,12 @@ impl TokenExecutor {
                     .collect()
             })
             .unwrap_or_default();
-        if !scoped.is_empty() {
-            let vars = state.ctx.borrow().variables.clone();
-            for (name, raw) in &scoped {
-                let value = self.decode_mi_var(raw, &vars)?;
-                state.ctx.borrow_mut().variables.insert(name.clone(), value);
-            }
+        for (name, raw) in &scoped {
+            state
+                .ctx
+                .borrow_mut()
+                .variables
+                .insert(name.clone(), mi_json_to_feel(raw));
         }
         state.activity_instance_id = None;
         let result = self.run_inner_activity(node, inner, state).await;
@@ -4597,21 +4598,6 @@ impl TokenExecutor {
         );
     }
 
-    /// Restore one MI scoped variable: the record stores the canonical FEEL literal,
-    /// evaluated once through the value evaluator (the same degradation contract the
-    /// snapshot codec uses for values that do not round-trip typed).
-    fn decode_mi_var(&self, raw: &str, vars: &Variables) -> Result<FeelValue, Signal> {
-        (self.value_evaluator)(raw, vars).map_err(|e| {
-            fatal_diag(
-                codes::RUNTIME_UNEXPECTED,
-                format!(
-                    "multi-instance scoped variable '{raw}' did not decode: {}",
-                    e.message()
-                ),
-            )
-        })
-    }
-
     /// SF04-B: a resume satisfied ONE iteration of the MI at `node`. Marks that
     /// iteration done (its aii was already consumed from `wait_activity`), restores
     /// its scoped vars, then either completes the MI — every iteration done or the
@@ -4682,7 +4668,7 @@ impl TokenExecutor {
         }
         // Restore the finished iteration's scoped vars before anything downstream reads
         // them (outgoing gateway conditions, the next sequential iteration's base vars).
-        let scoped: Vec<(String, String)> = state
+        let scoped: Vec<(String, serde_json::Value)> = state
             .mi_records
             .get(node)
             .and_then(|rec| {
@@ -4697,12 +4683,12 @@ impl TokenExecutor {
                     .collect()
             })
             .unwrap_or_default();
-        if !scoped.is_empty() {
-            let vars = state.ctx.borrow().variables.clone();
-            for (name, raw) in &scoped {
-                let value = self.decode_mi_var(raw, &vars)?;
-                state.ctx.borrow_mut().variables.insert(name.clone(), value);
-            }
+        for (name, raw) in &scoped {
+            state
+                .ctx
+                .borrow_mut()
+                .variables
+                .insert(name.clone(), mi_json_to_feel(raw));
         }
         let done = self
             .drive_mi_iterations(node, inner, completion_condition.as_deref(), state)

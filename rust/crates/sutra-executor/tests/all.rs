@@ -33,6 +33,8 @@ mod gateways_test;
 mod integration_examples_test;
 #[path = "all/message_decode_test.rs"]
 mod message_decode_test;
+#[path = "all/mi_user_task_test.rs"]
+mod mi_user_task_test;
 #[path = "all/render_model_test.rs"]
 mod render_model_test;
 #[path = "all/retry_policy_test.rs"]

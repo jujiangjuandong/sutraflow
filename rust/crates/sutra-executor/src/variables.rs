@@ -239,3 +239,83 @@ pub fn json_to_feel(v: &Json) -> FeelValue {
         ),
     }
 }
+
+/// Object key tagging a temporally-typed leaf inside [`mi_value_to_json`]'s encoding. The
+/// companion `"v"` key holds the FEEL canonical literal; `"kind"` names the temporal family
+/// for readability (the parser re-derives it from the literal itself).
+const MI_TEMPORAL_TAG: &str = "$sutra.feel.temporal";
+
+/// `FeelValue` → the JSON a multi-instance scoped variable persists as inside
+/// `MiIteration.vars` (SF04-B). Unlike [`feel_to_json`] — a display projection that may
+/// degrade — this is a round-trip codec: temporal values keep their type through a tagged
+/// `{"$sutra.feel.temporal": kind, "v": <canonical literal>}` object that
+/// [`mi_json_to_feel`] restores via `sutra_feel::temporal::parse_at_literal`. Functions,
+/// invocables and ranges still degrade to their canonical string — the same contract
+/// `SnapshotValue` documents for values that cannot survive a wait.
+pub fn mi_value_to_json(v: &FeelValue) -> Json {
+    match v {
+        FeelValue::Instant(..)
+        | FeelValue::Date(_)
+        | FeelValue::Time(..)
+        | FeelValue::Duration(_) => {
+            let kind = match v {
+                FeelValue::Instant(..) => "instant",
+                FeelValue::Date(_) => "date",
+                FeelValue::Time(..) => "time",
+                FeelValue::Duration(_) => "duration",
+                _ => unreachable!(),
+            };
+            let mut map = serde_json::Map::new();
+            map.insert(MI_TEMPORAL_TAG.to_string(), Json::String(kind.to_string()));
+            map.insert(
+                "v".to_string(),
+                Json::String(sutra_feel::value::canonical_string_of(v)),
+            );
+            Json::Object(map)
+        }
+        FeelValue::List(items) => Json::Array(items.iter().map(mi_value_to_json).collect()),
+        FeelValue::Map(m) => Json::Object(
+            m.iter()
+                .map(|(k, val)| (k.clone(), mi_value_to_json(val)))
+                .collect(),
+        ),
+        other => feel_to_json(other),
+    }
+}
+
+/// The inverse of [`mi_value_to_json`]: restores tagged temporal leaves at any depth and
+/// decodes everything else exactly as [`json_to_feel`] does. An object that merely LOOKS
+/// tagged but whose literal does not parse as a FEEL temporal value decodes as an ordinary
+/// map — a user's own `{"$sutra.feel.temporal": ..., "v": ...}` data is never silently
+/// retyped.
+pub fn mi_json_to_feel(v: &Json) -> FeelValue {
+    if let Json::Object(map) = v {
+        if map.len() == 2 {
+            if let (Some(Json::String(kind)), Some(Json::String(literal))) =
+                (map.get(MI_TEMPORAL_TAG), map.get("v"))
+            {
+                if matches!(kind.as_str(), "instant" | "date" | "time" | "duration") {
+                    if let Some(temporal) = sutra_feel::temporal::parse_at_literal(literal) {
+                        return temporal;
+                    }
+                }
+            }
+        }
+    }
+    match v {
+        Json::Null => FeelValue::Null,
+        Json::Bool(b) => FeelValue::Boolean(*b),
+        Json::Number(n) => n
+            .to_string()
+            .parse::<BigDecimal>()
+            .map(FeelValue::Number)
+            .unwrap_or(FeelValue::Null),
+        Json::String(s) => FeelValue::String(s.clone()),
+        Json::Array(items) => FeelValue::List(items.iter().map(mi_json_to_feel).collect()),
+        Json::Object(map) => FeelValue::Map(
+            map.iter()
+                .map(|(k, val)| (k.clone(), mi_json_to_feel(val)))
+                .collect(),
+        ),
+    }
+}
