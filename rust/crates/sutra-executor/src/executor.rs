@@ -127,6 +127,13 @@ pub struct MiIteration {
     pub done: bool,
     /// The inner activity ran to completion (not cancelled).
     pub completed: bool,
+    /// The iteration has been started at least once — set before the inner activity
+    /// runs so `nrOfActiveInstances` already counts it while its own expressions
+    /// evaluate (Flowable increments the counter when the iteration's execution
+    /// starts, not when it parks). `#[serde(default)]` keeps pre-field snapshots
+    /// readable; parked iterations also count via their non-empty aii.
+    #[serde(default)]
+    pub started: bool,
 }
 
 /// The durable state of one OPEN multi-instance activity (SF04-B): which iterations
@@ -4396,6 +4403,7 @@ impl TokenExecutor {
                     vars,
                     done: false,
                     completed: false,
+                    started: false,
                 });
             }
             state.mi_records.insert(
@@ -4407,6 +4415,7 @@ impl TokenExecutor {
                     iterations,
                 },
             );
+            self.mi_publish_counts(id, state);
         }
         let done = self
             .drive_mi_iterations(id, inner, completion_condition, state)
@@ -4496,6 +4505,15 @@ impl TokenExecutor {
                 .variables
                 .insert(name.clone(), mi_json_to_feel(raw));
         }
+        // Mark the iteration started BEFORE the inner activity runs: Flowable counts a
+        // started-but-unfinished iteration in `nrOfActiveInstances`, and the inner
+        // activity's own expressions (task name, conditions) must already see it.
+        if let Some(rec) = state.mi_records.get_mut(node) {
+            if let Some(it) = rec.iterations.get_mut(idx) {
+                it.started = true;
+            }
+        }
+        self.mi_publish_counts(node, state);
         state.activity_instance_id = None;
         let result = self.run_inner_activity(node, inner, state).await;
         let aii = state.activity_instance_id.clone().unwrap_or_default();
@@ -4517,7 +4535,38 @@ impl TokenExecutor {
                 }
             }
         }
+        self.mi_publish_counts(node, state);
         result
+    }
+
+    /// Publish the live BPMN `nrOf*` counters into process variables whenever the
+    /// record changes — Flowable exposes `nrOfInstances` / `nrOfActiveInstances` /
+    /// `nrOfCompletedInstances` to expressions throughout the MI's lifetime (inner
+    /// activity expressions, `completionCondition`, task metadata), not only at
+    /// finalize. `nrOfActiveInstances` counts started-but-unfinished iterations,
+    /// including the one currently running (its `started` flag is set before the
+    /// inner activity executes); a pre-`started` snapshot's parked iteration still
+    /// counts via its non-empty aii.
+    fn mi_publish_counts(&self, node: &str, state: &mut ExecutionState<'_>) {
+        let Some(rec) = state.mi_records.get(node) else {
+            return;
+        };
+        let active = rec
+            .iterations
+            .iter()
+            .filter(|it| !it.done && (it.started || !it.activity_instance_id.is_empty()))
+            .count() as i64;
+        let mut ctx = state.ctx.borrow_mut();
+        ctx.variables.insert(
+            "nrOfInstances".to_string(),
+            FeelValue::from(rec.total as i64),
+        );
+        ctx.variables
+            .insert("nrOfActiveInstances".to_string(), FeelValue::from(active));
+        ctx.variables.insert(
+            "nrOfCompletedInstances".to_string(),
+            FeelValue::from(rec.completed as i64),
+        );
     }
 
     /// Whether the MI at `node` completes now: every iteration done, or the
@@ -4666,6 +4715,7 @@ impl TokenExecutor {
             it.completed = true;
             rec.completed += 1;
         }
+        self.mi_publish_counts(node, state);
         // Restore the finished iteration's scoped vars before anything downstream reads
         // them (outgoing gateway conditions, the next sequential iteration's base vars).
         let scoped: Vec<(String, serde_json::Value)> = state

@@ -271,3 +271,66 @@ fn mi_scoped_var_codec_round_trips_typed_values() {
     });
     assert!(matches!(mi_json_to_feel(&lookalike), FeelValue::Map(_)));
 }
+
+fn mi_bpmn_with_condition(sequential: &str, cardinality: &str, condition: &str) -> String {
+    format!(
+        r#"<?xml version="1.0"?>
+        <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                          xmlns:q="urn:sutra:q:1.0">
+          <bpmn:process id="p1">
+            <bpmn:startEvent id="S"/>
+            <bpmn:userTask id="MIUser" name="MI review">
+              <bpmn:extensionElements>
+                <q:task candidateUsers="ann,alice"/>
+              </bpmn:extensionElements>
+              <bpmn:multiInstanceLoopCharacteristics isSequential="{sequential}">
+                <bpmn:loopCardinality>{cardinality}</bpmn:loopCardinality>
+                <bpmn:completionCondition>{condition}</bpmn:completionCondition>
+              </bpmn:multiInstanceLoopCharacteristics>
+            </bpmn:userTask>
+            <bpmn:endEvent id="E"/>
+            <bpmn:sequenceFlow id="f1" sourceRef="S" targetRef="MIUser"/>
+            <bpmn:sequenceFlow id="f2" sourceRef="MIUser" targetRef="E"/>
+          </bpmn:process>
+        </bpmn:definitions>"#
+    )
+}
+
+#[tokio::test]
+async fn mi_publishes_live_nr_of_counters_while_iterations_run() {
+    let bpmn = mi_bpmn("false", "2");
+    let exec = executor();
+    let at = start(&exec, &bpmn).await;
+    // Flowable exposes the counters as live variables for the MI's whole lifetime:
+    // two started-and-parked iterations, none completed yet.
+    assert_eq!(at.variables.get("nrOfInstances"), Some(&num(2)));
+    assert_eq!(at.variables.get("nrOfActiveInstances"), Some(&num(2)));
+    assert_eq!(at.variables.get("nrOfCompletedInstances"), Some(&num(0)));
+
+    let aii0 = at.wait_activity["MIUser"][0].clone();
+    let mid = parked(resume_iter(&exec, &bpmn, &at, "MIUser", Some(&aii0)).await);
+    assert_eq!(mid.variables.get("nrOfActiveInstances"), Some(&num(1)));
+    assert_eq!(mid.variables.get("nrOfCompletedInstances"), Some(&num(1)));
+}
+
+#[tokio::test]
+async fn completion_condition_on_nr_of_completed_exits_early() {
+    // Flowable's canonical early-exit: finish as soon as one iteration completes;
+    // the still-parked siblings are cancelled, not waited on.
+    let bpmn = mi_bpmn_with_condition("false", "3", "nrOfCompletedInstances >= 1");
+    let exec = executor();
+    let at = start(&exec, &bpmn).await;
+    assert_eq!(at.wait_activity["MIUser"].len(), 3);
+    assert_eq!(at.pending_tasks.len(), 3);
+
+    let aii0 = at.wait_activity["MIUser"][0].clone();
+    let done = resume_iter(&exec, &bpmn, &at, "MIUser", Some(&aii0)).await;
+    match done {
+        StatefulExecResult::Completed { visited_nodes, .. } => {
+            assert!(visited_nodes.contains("E"));
+        }
+        other => {
+            panic!("completionCondition should end the MI after one completion, got {other:?}")
+        }
+    }
+}

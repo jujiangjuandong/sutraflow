@@ -877,11 +877,91 @@ def par014():
     return run.finish()
 
 
+# ---------------------------------------------------------------- PAR-015
+def par015():
+    """PAR-015 — parallel MI userTask x3 with completionCondition
+    `nrOfCompletedInstances >= 1`: the FIRST real completion exits the MI and
+    cancels the two still-parked iterations (Flowable deletes their runtime
+    tasks; SutraFlow must cancel them in the same terminal commit)."""
+    run = Run("PAR-015", "MI completionCondition early-exit")
+    fb, su = Flowable(run.checks), Sutra(run.checks)
+    try:
+        dep = su.deploy_package(PKG_SRC / "par015-mi-cc")
+        fb_fixture(run, fb, "par015-mi-cc.bpmn20.xml")
+    except InfraFailure as e:
+        run.log(f"INFRA FAIL setup: {e}")
+        return run.finish()
+
+    import ht_jwt
+    import ht_lib
+    api = ht_lib.TaskApi(dep)
+    token = ht_jwt.mint("alice", tenant="parity")
+
+    obs = {}
+    # ---- Flowable reference ----
+    iid_fb = fb.start("par015-mi-cc", {"e2eId": unique_e2e("PAR015FB")})
+    keys = poll(lambda: fb.task_keys(iid_fb) or None, 15)
+    run.checks.record("fb.three_mi_tasks", keys == ["MIUser"] * 3, f"{keys}")
+    tids = [t["id"] for t in fb.tasks(iid_fb)]
+    fb.complete(tids[0])
+    run.checks.record("fb.ended_after_one", fb.runtime_gone(iid_fb), "404")
+    leftover = fb.tasks(iid_fb)
+    run.checks.record("fb.no_tasks_left", leftover == [], f"{leftover}")
+
+    # ---- SutraFlow ----
+    e2e = unique_e2e("PAR015")
+    st, _ = su.post("par15-start", {"e2eId": e2e})
+    run.checks.record("su.start_2xx", 200 <= st < 300, f"HTTP {st}")
+    sid = poll(lambda: su.instance_by_alias(e2e), 20)
+    run.checks.record("su.instance_found", bool(sid), f"iid={sid}")
+    if not sid:
+        run.observations["observations"] = obs
+        fb.cleanup()
+        return run.finish()
+
+    waits = poll(lambda: _mi_wait_aiis(su, sid) or None, 20)
+    obs["su_waits"] = waits
+    mi_waits = [w for w in (waits or []) if w[0] == "MIUser"]
+    run.checks.record("su.three_wait_rows", len(mi_waits) == 3, f"{mi_waits}")
+    open_tasks = poll(lambda: _mi_open_tasks(dep, sid) or None, 20)
+    run.checks.record("su.three_open_tasks", len(open_tasks or []) == 3,
+                      f"{open_tasks}")
+
+    if open_tasks and len(open_tasks) == 3:
+        t0 = open_tasks[0]
+        st, _ = api.claim(token, t0[0])
+        st, resp = api.complete(token, t0[0])
+        run.checks.record("su.complete_one", st == 200, f"HTTP {st} {resp}")
+    sutra_terminal_wait(run, su, sid)
+    gone = poll(lambda: not _mi_wait_aiis(su, sid), 10)
+    run.checks.record("su.waits_resolved", bool(gone), "no open wait rows")
+    # The terminal commit flips the completing task and CANCELS the two parked
+    # siblings in the same transaction — no open task may outlive the instance.
+    rows = ht_lib.task_rows(dep)
+    mine = [r for r in rows if r[5] == sid]
+    obs["su_task_rows"] = mine
+    run.checks.record("su.one_completed_two_cancelled",
+                      sum(1 for r in mine if r[1] == "COMPLETED") == 1
+                      and sum(1 for r in mine if r[1] == "CANCELLED") == 2,
+                      f"{[(r[0][:8], r[1]) for r in mine]}")
+    run.checks.record("su.no_open_tasks",
+                      not [r for r in mine if r[1] in ("OPEN", "ASSIGNED")],
+                      f"{[(r[0][:8], r[1]) for r in mine]}")
+    seq = su.audit_seq(sid)
+    obs["su_audit"] = seq
+    run.checks.record("su.enter_x3_left_x1",
+                      seq.count("NODE_ENTERED:MIUser") == 3
+                      and seq.count("NODE_LEFT:MIUser") == 1, f"{seq}")
+    run.observations["observations"] = obs
+    fb.cleanup()
+    return run.finish()
+
+
 SCENARIOS = {
     "PAR-002": par002, "PAR-003": par003, "PAR-004": par004, "PAR-005": par005,
     "PAR-006": par006, "PAR-007": par007, "PAR-008": par008, "PAR-009": par009,
     "PAR-010": par010, "PAR-011": par011,
-    "PAR-012": par012, "PAR-013": par013, "PAR-014": par014,
+    "PAR-012": par012, "PAR-013": par013, "PAR-014": par014, "PAR-015": par015,
 }
 
 

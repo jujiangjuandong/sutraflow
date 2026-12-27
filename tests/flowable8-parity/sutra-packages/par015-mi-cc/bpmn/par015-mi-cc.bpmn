@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:q="urn:sutra:q:1.0"
+                  id="Definitions_par015" targetNamespace="urn:sutra:parity:par015:1.0.0">
+  <bpmn:process id="par015-mi-cc" name="PAR-015 MI completionCondition" isExecutable="true">
+    <bpmn:extensionElements><q:audit events="all"/></bpmn:extensionElements>
+    <bpmn:startEvent id="Start">
+      <bpmn:extensionElements>
+        <q:source channel="par15-start"/>
+        <q:alias name="e2eId" expression="payload.e2eId" unique="true" onConflict="correlate"/>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="MIUser"/>
+    <!-- SF04-B: parallel MI x3 whose completionCondition reads the LIVE
+         nrOfCompletedInstances counter — published while the MI is open, not
+         only at finalize (ADR-SF04-01 §5). One real completion exits the MI;
+         the two parked iterations are cancelled by the terminal commit. -->
+    <bpmn:userTask id="MIUser" name="MI review x3">
+      <bpmn:extensionElements>
+        <q:task candidateUsers="ann,alice,bob" candidateGroups="finance" priority="50"/>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f1</bpmn:incoming><bpmn:outgoing>f2</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="false">
+        <bpmn:loopCardinality>3</bpmn:loopCardinality>
+        <bpmn:completionCondition>nrOfCompletedInstances &gt;= 1</bpmn:completionCondition>
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:userTask>
+    <bpmn:sequenceFlow id="f2" sourceRef="MIUser" targetRef="End"/>
+    <bpmn:endEvent id="End"><bpmn:incoming>f2</bpmn:incoming></bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

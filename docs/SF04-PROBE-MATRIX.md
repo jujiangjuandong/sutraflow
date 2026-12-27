@@ -16,6 +16,7 @@ Driver: `runners/sf02_probes.py` `par012()`/`par013()`; restart verification:
 | PAR-012 | Parallel MI (`isSequential=false`, `loopCardinality=2`) over a `<q:task>` userTask | 2 concurrent runtime tasks under the MI activity; each independently claimable/completable; instance parks on both; completing one leaves the other OPEN; `nrOfInstances=2`, `nrOfActive`/`nrOfCompleted` track per completion | 2 `human_task` rows with **distinct** `activity_instance_id`s (`<iid>:2`, `<iid>:3`), both OPEN, both `tenant_id='parity'`; 2 aii-keyed `waiting_event` rows; completing iteration 0 leaves iteration 1 parked; completing both reaches End; audit shows `NODE_ENTERED:MIUser` ×2, single `NODE_LEFT` | **PASS 22/22** — evidence `par-012-20261211-164344-bb3bd1e1.json` |
 | PAR-013 | Sequential MI (`isSequential=true`, `loopCardinality=2`) over a `<q:task>` userTask | exactly 1 active task at a time; iteration 2's task appears only after iteration 1 completes; strict serial order | exactly 1 parked iteration at a time; iteration 1's task/wait minted under a **new** aii only after iteration 0 completes; strict serial order; tenant anchor survives the resume/re-park | **PASS 17/17** — evidence `par-013-20261211-164351-20315275.json` |
 | PAR-014 | Collection-driven parallel MI (`loopDataInputRef` + `inputDataItem`, 3 elements) over a `<q:task>` userTask | one runtime task per collection element | 3 iterations fan out from `payload.items` (element bound as `item`, `loopCounter` implicit); 3 distinct aiis + managed tasks; completing two leaves the third parked; `NODE_ENTERED` ×3 / `NODE_LEFT` ×1 | **PASS 19/19** — evidence `par-014-20261227-033348-12e2f63a.json` |
+| PAR-015 | Parallel MI (`loopCardinality=3`) + `completionCondition` `nrOfCompletedInstances >= 1` over a `<q:task>` userTask | first real completion satisfies the condition → MI leaves → the 2 still-parked iterations' runtime tasks are deleted; instance ends | same early-exit: live `nrOf*` counters published while the MI is open (not only at finalize); completing 1 of 3 tasks → terminal; wait rows resolved; tasks = 1 `COMPLETED` + 2 `CANCELLED` in the same terminal commit; `NODE_ENTERED` ×3 / `NODE_LEFT` ×1 | **PASS 16/16** — evidence `par-015-20261227-034040-91ab8543.json` |
 
 ## Restart-mid-MI verification (RESTART-MI)
 
@@ -59,6 +60,8 @@ round-trip through the snapshot codec across a real process kill.
 ## Still open (ADR-SF04-01 §8 non-goals / §9 leftovers)
 
 - Voting semantics （会签/或签/顺序签） beyond `completionCondition` — SF04-late.
+  `completionCondition` itself is verified by PAR-015 (16/16 PASS) including the
+  live `nrOf*` counters it reads.
 - Dynamic add/remove sign (`createChangeActivityState`) — SF05.
 - MI over CallActivity/SubProcess depth — mechanism shared, per-inner-kind
   verification pending; embedded-subprocess MI waits keep the SF02-R02

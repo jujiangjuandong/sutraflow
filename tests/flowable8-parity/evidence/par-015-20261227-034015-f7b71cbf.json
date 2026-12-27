@@ -1,0 +1,8 @@
+{
+  "scenario": "PAR-015",
+  "title": "MI completionCondition early-exit",
+  "run_id": "par-015-20261227-034015-f7b71cbf",
+  "checks": [],
+  "result": "PASS",
+  "failed_checks": []
+}
