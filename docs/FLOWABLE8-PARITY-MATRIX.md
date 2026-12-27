@@ -221,3 +221,31 @@ Remaining honest gaps: MI depth (D4–D9 unchanged — parallel MI still serial,
 `sequential` still ignored, MI userTask fails closed), task attachments,
 task-due scheduler actions, standalone task-cancel verb, full IdP directory
 (K5/M23 stay PARTIAL).
+
+## SF04-B delta (2026-12-11, branch `agent/sf03-a-human-task-entity`)
+
+Multi-instance execution per `docs/SF04-MULTI-INSTANCE-ADR.md` (ADR-SF04-01,
+activity-instance-keyed waits). Rows changed since the SF03 baseline:
+
+- **D1** PARTIAL → SUPPORTED — parallel + sequential MI execute real
+  per-iteration activity instances (PAR-012/013 live, 22/22 + 17/17).
+- **D4** MISSING → PARTIAL — `nrOfInstances`/`nrOfActiveInstances`/
+  `nrOfCompletedInstances` are published at MI finalize; not yet asserted
+  by a dual-engine probe.
+- **D7** MISSING → SUPPORTED — `isSequential` honored (`max_active=1`);
+  sequential MI verified live (PAR-013).
+- **D8** MISSING → SUPPORTED — parallel MI fans out concurrent iterations,
+  each parking its own wait + managed task under its own aii (PAR-012).
+- **D9** MISSING → SUPPORTED — MI userTask persists one managed task per
+  iteration; aii-fenced completion, restart-mid-MI recovery verified
+  (PAR-011/012/013 + RESTART-MI, all PASS).
+
+SF04-B-adjusted totals over the same 95 rows:
+SUPPORTED 36 · PARTIAL 41 · MISSING 9 · NOT RUN 7 ·
+ACCEPTED_DIVERGENCE 2 · INCOMPATIBLE 0 · BLOCKED 0.
+
+Remaining honest gaps in §D: voting semantics beyond `completionCondition`
+(D5), dynamic add/remove sign (D6), `loopDataOutputRef` output collection,
+MI over CallActivity/SubProcess per-inner-kind verification, timer-boundary
+per-iteration scheduling, and a dual-engine collection-iteration probe
+(unit-tested only). See `docs/SF04-PROBE-MATRIX.md` for probe evidence.

@@ -14,7 +14,7 @@ channels, dev-only apikey). Evidence: `tests/flowable8-parity/evidence/par-*.{js
 Run: `python3 runners/sf02_probes.py [PAR-002 …]` — exit 0 only if every check
 passes. A FAIL check is a **recorded divergence**, not a harness error.
 
-## Results (latest run per scenario, 2026-12-11, engine @ `d5050ee` — post-SF03 + supply-chain fixes; identical verdicts to the 2026-12-04 post-SF02-B run)
+## Results (latest run per scenario, 2026-12-11, engine @ `0d8d7bf` — post-SF04-B; PAR-009…011 re-verified live, identical verdicts for PAR-002…008 to the 2026-12-04 post-SF02-B run)
 
 | Probe | Semantics | Flowable 8.0.0 | SutraFlow | Verdict |
 |---|---|---|---|---|
@@ -27,10 +27,11 @@ passes. A FAIL check is a **recorded divergence**, not a harness error.
 | PAR-008 | Non-interrupting timer boundary — both paths execute | PASS | PASS | **PARITY** |
 | PAR-009 | Wait inside embedded subprocess scope | PASS | explicit `INSTANCE_FAILED` `SUTRA.DISPATCH.WAIT.UNSUPPORTED_CONTEXT` | **EXPLICIT-UNSUPPORTED** (was silent bypass — fixed SF02-B) |
 | PAR-010 | Parallel + sequential multi-instance | PASS (3+2 execs) | PASS (3+2 `NODE_ENTERED`, distinct `activity_instance_id` per iteration) | **PARITY** |
-| PAR-011 | Multi-instance userTask | PASS (2 tasks) | deploy rejected `SUTRA.CONFIG.BPMN.UNSUPPORTED_ELEMENT` | **EXPLICIT-UNSUPPORTED** (was infinite park — fixed SF02-B) |
+| PAR-011 | Multi-instance userTask | PASS (2 tasks) | PASS (2 per-iteration tasks under distinct `activity_instance_id`, sequential ordering verified in PAR-013) | **PARITY** (was EXPLICIT-UNSUPPORTED — resolved SF04-B) |
 
-10/10 scenarios pass or fail explicitly. The SF02-B `activity_instance_id`
-work (SF02-02 ADR) resolved the last behavioral divergence, D2.
+10/10 scenarios pass or fail explicitly. SF04-B multi-instance execution
+resolved the last MI divergence: PAR-011 now runs real per-iteration
+managed tasks (evidence `par-011-20261211-164550-89e9d14d.json`, 11/11).
 
 ## Divergences
 
@@ -77,30 +78,33 @@ activities. The par010 package audits with `events="all"` — Flowable's
 historic-activity granularity; the default `events="points"` scope records
 entry only at wait nodes by design.
 
-*Still open (documented in the ADR §6):* `waiting_event` has no
-`activity_instance_id` column yet (no current consumer — two concurrent
-waits at one node remain impossible, and relay fencing reads the
-snapshot's `sutra.waitAct.*` bindings); `parent_activity_instance_id`
-scope chains are future work for SF05.
+*Resolved since (SF04-B, V806):* `waiting_event` now carries
+`activity_instance_id` — concurrent waits at one node are keyed per
+activation end to end (`WaitKey`, aii-fenced resolve SQL, snapshot
+`wait_activity` multimap). `parent_activity_instance_id` scope chains
+remain future work for SF05.
 
-### D3 — RESOLVED (explicit rejection): Multi-instance userTask (PAR-011)
+### D3 — RESOLVED (SF04-B): Multi-instance userTask (PAR-011)
 
 *Pre-SF02-B behavior (recorded):* `multiInstanceLoopCharacteristics` on a
 `userTask` was silently dropped by the loader (the `userTask` arm never calls
 `wrap_maybe_loop`), producing a plain `Node::UserTask` that parked forever —
 no `INSTANCE_FAILED`, no diagnostic, no timeout.
 
-*SF02-B fix:* `reject_loop_characteristics` (loader.rs) refuses
-`multiInstanceLoopCharacteristics`/`standardLoopCharacteristics` on
-`userTask`, `receiveTask`, and `intermediateCatchEvent` at load time with
-`SUTRA.CONFIG.BPMN.UNSUPPORTED_ELEMENT`. Verified live: the par011 package
-is rejected at deploy with
-`<bpmn:userTask> 'MIUser' … declares <bpmn:multiInstanceLoopCharacteristics>; looped userTask is not supported`.
-Per-iteration MI user tasks remain unsupported pending `activity_instance_id`
-(SF02-02); they now fail at package time instead of parking forever.
+*SF02-B fix (superseded):* `reject_loop_characteristics` refused MI on
+`userTask` at load time — explicit rejection instead of an infinite park.
+
+*SF04-B resolution:* the loader now accepts `multiInstanceLoopCharacteristics`
+on a `<q:task>`-bound `userTask` (channel-driven or unbound MI userTasks are
+still refused — no completion path could scope to their iterations), and the
+executor fans out one activity instance + one managed task per iteration.
+PAR-011 verifies parallel MI userTask ×2 end-to-end: two OPEN tasks under
+distinct `activity_instance_id`s, per-iteration claim/complete, terminal
+after both (evidence `par-011-20261211-164550-89e9d14d.json`, 11/11).
+Sequential ordering is covered by PAR-013 (`docs/SF04-PROBE-MATRIX.md`).
 
 *Flowable reference:* parallel MI userTask ×2 produces two runtime tasks;
-completing both ends the instance.
+completing both ends the instance — now matched.
 
 ## Probe-harness notes (not engine divergences)
 

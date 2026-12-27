@@ -1,46 +1,70 @@
 # SF04 Probe Matrix — multi-instance scenarios (PAR-012 …)
 
-Status: **specified, NOT RUN** — scenarios and SutraFlow package fixtures are
-in place; live dual-engine execution is gated on ADR-SF04-01 implementation
-(SF04-B). Flowable 8.0.0 semantics per `docs/SF04-MULTI-INSTANCE-ADR.md` §2.
+Status: **RUN — both probes PASS** (2026-12-11, engine @ `999f7fd`+fixes,
+Flowable 8.0.0 vs sutra-engine + PostgreSQL 16). Implementation per
+`docs/SF04-MULTI-INSTANCE-ADR.md` (ADR-SF04-01, option B: activity-instance-
+keyed waits).
 
 Fixtures: `tests/flowable8-parity/sutra-packages/par012-mi-user-par`,
-`par013-mi-user-seq` (SutraFlow `.sutra` sources). Flowable-side BPMN fixtures
-and runner steps are added with the implementation PR — the SutraFlow side is
-already deployable-shaped.
+`par013-mi-user-seq` (SutraFlow `.sutra` sources) and
+`tests/flowable8-parity/fixtures/par01{2,3}-*.bpmn20.xml` (Flowable).
+Driver: `runners/sf02_probes.py` `par012()`/`par013()`; restart verification:
+`runners/restart_mi_check.py`.
 
-| Probe | Scenario | Flowable 8 expected | SutraFlow today | Status |
+| Probe | Scenario | Flowable 8 expected | SutraFlow observed | Status |
 |---|---|---|---|---|
-| PAR-012 | Parallel MI (`isSequential=false`, `loopCardinality=2`) over a `<q:task>` userTask | 2 concurrent runtime tasks under the MI activity; each independently claimable/completable; instance parks on both; completing one leaves the other OPEN; `nrOfInstances=2`, `nrOfActive`/`nrOfCompleted` track per completion | `sutra lint` → `SUTRA.CONFIG.BPMN.UNSUPPORTED_ELEMENT` (looped userTask, loader.rs:709) — verified 2026-12-09 | **BLOCKED → SF04-B** |
-| PAR-013 | Sequential MI (`isSequential=true`, `loopCardinality=2`) over a `<q:task>` userTask | exactly 1 active task at a time; iteration 2's task appears only after iteration 1 completes; strict serial order | same lint-verified load rejection | **BLOCKED → SF04-B** |
+| PAR-012 | Parallel MI (`isSequential=false`, `loopCardinality=2`) over a `<q:task>` userTask | 2 concurrent runtime tasks under the MI activity; each independently claimable/completable; instance parks on both; completing one leaves the other OPEN; `nrOfInstances=2`, `nrOfActive`/`nrOfCompleted` track per completion | 2 `human_task` rows with **distinct** `activity_instance_id`s (`<iid>:2`, `<iid>:3`), both OPEN, both `tenant_id='parity'`; 2 aii-keyed `waiting_event` rows; completing iteration 0 leaves iteration 1 parked; completing both reaches End; audit shows `NODE_ENTERED:MIUser` ×2, single `NODE_LEFT` | **PASS 22/22** — evidence `par-012-20261211-164344-bb3bd1e1.json` |
+| PAR-013 | Sequential MI (`isSequential=true`, `loopCardinality=2`) over a `<q:task>` userTask | exactly 1 active task at a time; iteration 2's task appears only after iteration 1 completes; strict serial order | exactly 1 parked iteration at a time; iteration 1's task/wait minted under a **new** aii only after iteration 0 completes; strict serial order; tenant anchor survives the resume/re-park | **PASS 17/17** — evidence `par-013-20261211-164351-20315275.json` |
 
-## Acceptance assertions (to encode in the runner)
+## Restart-mid-MI verification (RESTART-MI)
 
-PAR-012 (parallel):
-- after start: 2 `human_task` rows, same `task_definition_key`, **distinct**
-  `activity_instance_id`, both OPEN; instance `waiting_event` holds 2 rows
-  (requires the aii-keyed wait frontier — ADR-SF04-01 §4 option B).
-- claim+complete task A → task B still OPEN, instance still parked;
-  `nrOfCompleted=1`, `nrOfActive=1` observable in MI scope.
-- complete task B → instance terminal; both tasks COMPLETED; history shows
-  per-iteration activity instances.
-- cancel mid-MI → both tasks CANCELLED in one commit (HT15 sweep extended to
-  aii pairs).
+`runners/restart_mi_check.py`: start PAR-013, complete iteration 0 (instance
+parks at iteration 1 with the `MiRecord` in the snapshot), SIGTERM the engine,
+restart, then complete iteration 1 → instance terminal, no residual waits,
+single `NODE_LEFT:MIUser`. **PASS 14/14** — evidence
+`restart-mi-20261211-164643-a50b4104.json`. Proves the `MiRecord`
+(per-iteration aiis + typed scoped vars) and the `sutra.tenant` anchor
+round-trip through the snapshot codec across a real process kill.
 
-PAR-013 (sequential):
-- after start: exactly 1 OPEN task (iteration 0); no second task exists.
-- complete it → iteration 1's task appears (new aii); complete → terminal.
-- a late/duplicate complete on iteration 0's task id → 409, cannot touch
-  iteration 1 (HT18 analogue per iteration).
+## Regression probes re-verified on the same build
 
-## Dependencies
+| Probe | Result | Evidence |
+|---|---|---|
+| PAR-009 (subprocess wait, explicit-unsupported) | PASS 12/12 | `par-009-20261211-164558-7ee79e10.json` |
+| PAR-010 (MI per-iteration identity) | PASS 14/14 | `par-010-20261211-164601-62f4badc.json` |
+| PAR-011 (MI userTask, was EXPLICIT-UNSUPPORTED) | **PASS 11/11 — upgraded to PARITY** | `par-011-20261211-164550-89e9d14d.json` |
+| HT suite (SF03 human-task probes) | 15/15 driver groups PASS | `ht*-20261211-1620*.json` |
 
-- ADR-SF04-01 implementation: aii-keyed `waiting_event` + snapshot frontier,
-  MI runtime record, fan-out/join, `nrOf*` + element scoping, sequential
-  `max_active=1`.
-- Loader change: `reject_loop_characteristics` must stop rejecting
-  `multiInstanceLoopCharacteristics` on `userTask` once the executor can
-  park iterations — keep rejecting `standardLoopCharacteristics` on wait
-  nodes until proven.
-- Live run needs the parity stack (Flowable container + sutra dev stack);
-  evidence lands in `tests/flowable8-parity/evidence/par-*.json`.
+## Bugs found and fixed by these probes
+
+1. `Node::is_wait_state` did not recurse through `MultiInstance`/
+   `StandardLoop` — an MI-wrapped userTask was classified sync-eligible and
+   the pass failed "did not reach an end event" (PAR-012's initial HTTP 500).
+   Fixed in `sutra-bpmn/src/model.rs`.
+2. MI scoped vars were stored as canonical FEEL display strings and decoded
+   through the value evaluator — string items decoded to `null` and any
+   executor without a wired FEEL evaluator failed outright. Replaced with a
+   typed JSON round-trip (`mi_value_to_json`/`mi_json_to_feel` in
+   `sutra-executor/src/variables.rs`); temporals keep their type via a tag
+   object, functions/ranges degrade to canonical strings per the
+   `SnapshotValue` contract.
+3. Tenant anchor lost on plaintext re-park: `sutra.keyId` is only emitted
+   for encrypted snapshots, so an MI iteration resumed from a plaintext
+   snapshot parked its task with `tenant_id=''` and the tenant-scoped task
+   API 404'd it (PAR-013). New `sutra.tenant` snapshot key carries the
+   anchor on every suspended snapshot — rolling-upgrade safe because older
+   readers ignore unknown `sutra.*` keys.
+
+## Still open (ADR-SF04-01 §8 non-goals / §9 leftovers)
+
+- Voting semantics （会签/或签/顺序签） beyond `completionCondition` — SF04-late.
+- Dynamic add/remove sign (`createChangeActivityState`) — SF05.
+- MI over CallActivity/SubProcess depth — mechanism shared, per-inner-kind
+  verification pending; embedded-subprocess MI waits keep the SF02-R02
+  explicit-failure posture.
+- `loopDataOutputRef` / output collection — not modeled.
+- Timer boundary per-iteration `timer_schedule` rows (ADR Q4) — not yet
+  probed.
+- Collection iteration (`loopDataInputRef`) is implemented and unit-tested
+  (`gateways_test`, codec round-trip incl. temporal items) but has no
+  dual-engine probe yet — next probe candidate (PAR-014).
