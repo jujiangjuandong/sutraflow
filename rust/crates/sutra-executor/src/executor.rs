@@ -141,7 +141,9 @@ pub struct MiIteration {
 /// a name that did not exist before the MI started.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MiOuterVariable {
+    /// Whether the variable existed before the MI scope was entered.
     pub existed: bool,
+    /// The prior value in the typed MI snapshot encoding; ignored when `existed` is false.
     pub value: serde_json::Value,
 }
 
