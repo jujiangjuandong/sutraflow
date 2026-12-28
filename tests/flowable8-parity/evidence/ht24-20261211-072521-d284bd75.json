@@ -1,0 +1,79 @@
+{
+  "scenario": "HT24",
+  "title": "pagination + permission",
+  "run_id": "ht24-20261211-072521-d284bd75",
+  "checks": [
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht24-0",
+      "status": "PASS",
+      "detail": "ht24-0-20261211072521-20c14de8"
+    },
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht24-1",
+      "status": "PASS",
+      "detail": "ht24-1-20261211072522-9d50e4e8"
+    },
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht24-2",
+      "status": "PASS",
+      "detail": "ht24-2-20261211072522-f3dfff55"
+    },
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht24-3",
+      "status": "PASS",
+      "detail": "ht24-3-20261211072522-66279e90"
+    },
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht24-4",
+      "status": "PASS",
+      "detail": "ht24-4-20261211072523-275ca290"
+    },
+    {
+      "name": "ht24.pages_disjoint",
+      "status": "PASS",
+      "detail": "6 ids"
+    },
+    {
+      "name": "ht24.total_reported",
+      "status": "PASS",
+      "detail": "7"
+    },
+    {
+      "name": "ht24.candidates_view_empty_for_dave",
+      "status": "PASS",
+      "detail": "0"
+    },
+    {
+      "name": "ht24.candidates_view_for_carol",
+      "status": "PASS",
+      "detail": "6"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

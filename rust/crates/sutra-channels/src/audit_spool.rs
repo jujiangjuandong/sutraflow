@@ -66,6 +66,11 @@ impl SpoolRecord {
             at: field!(obj, "at")?,
             event_type: field!(obj, "eventType")?,
             node_id: field!(obj, "nodeId")?,
+            // Absent on pre-activity-identity lines and on non-node events.
+            activity_instance_id: match obj.get("activityInstanceId") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(_) => field!(obj, "activityInstanceId")?,
+            },
             diagnostic_code: field!(obj, "diagnosticCode")?,
             diagnostic_json: field!(obj, "diagnosticJson")?,
             payload_json: field!(obj, "payloadJson")?,
@@ -99,6 +104,22 @@ impl SpoolRecord {
         }
         let e = &self.event;
         let correlation = serde_json::to_string(&e.correlation).unwrap_or_else(|_| "{}".into());
+        let extras = format!(
+            "{}{}",
+            match &e.attempt {
+                Some(a) => format!(
+                    ",\"attemptId\":{},\"attemptBase\":{},\"attemptAt\":{}",
+                    s(&a.id),
+                    a.base,
+                    s(&a.at)
+                ),
+                None => String::new(),
+            },
+            match &e.activity_instance_id {
+                Some(a) => format!(",\"activityInstanceId\":{}", s(a)),
+                None => String::new(),
+            },
+        );
         format!(
             "{{\"v\":{SPOOL_RECORD_VERSION},\"spool\":{},\"n\":{},\"sink\":{},\"deploymentId\":{},\
              \"tenant\":{},\"instanceId\":{},\"seq\":{},\"at\":{},\"eventType\":{},\"nodeId\":{},\
@@ -117,15 +138,7 @@ impl SpoolRecord {
             opt(&e.diagnostic_json),
             s(&e.payload_json),
             correlation,
-            match &e.attempt {
-                Some(a) => format!(
-                    ",\"attemptId\":{},\"attemptBase\":{},\"attemptAt\":{}",
-                    s(&a.id),
-                    a.base,
-                    s(&a.at)
-                ),
-                None => String::new(),
-            },
+            extras,
         )
     }
 }
@@ -1815,6 +1828,7 @@ mod tests {
             at: "2026-11-24T12:00:00Z".into(),
             event_type: "NODE_ENTERED".into(),
             node_id: Some("Start".into()),
+            activity_instance_id: None,
             diagnostic_code: None,
             diagnostic_json: Some("{\"error\":\"x\"}".into()),
             payload_json: "{\"b\":1,  \"a\":\"\\u00e9\"}".into(),

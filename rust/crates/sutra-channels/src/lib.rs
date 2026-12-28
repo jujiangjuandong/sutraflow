@@ -122,7 +122,7 @@ pub use audit_spool::{
 pub use bridge::replica_id;
 pub use bridge::{
     AliasRecord, InstanceBridge, InstanceClaimOutcome, OutboxEmission, SuspendedInstance,
-    TimerWaitRecord,
+    TimerWaitRecord, WaitKey,
 };
 pub use capacity::{
     CallSelector, CapacityPool, CapacityPoolStore, InMemoryCapacityPools, SlotAcquisition,

@@ -111,6 +111,10 @@ async fn continue_reply_parks_with_reply_then_tail_resumes_once() {
             &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
+            0,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            None,
         )
         .await
         .unwrap();

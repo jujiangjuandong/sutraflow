@@ -13,7 +13,7 @@ use sutra_bpmn::BpmnModelLoader;
 use sutra_channels::{
     AliasRecord, ChannelBinding, ChannelEngine, CodecRegistry, Diagnostic, DrainingSink,
     InboundChain, InboundMessage, InstanceBridge, InstanceClaimOutcome, Namespace, OutboxEmission,
-    OwnerScopes, SuspendedInstance, TimerWaitRecord, ValidatorRegistry, WAIT_PENDING_ATTR,
+    OwnerScopes, SuspendedInstance, TimerWaitRecord, ValidatorRegistry, WaitKey, WAIT_PENDING_ATTR,
 };
 use sutra_codec_spi::{CodecValue, DecodeResult, PayloadCodec};
 use sutra_executor::{
@@ -97,7 +97,7 @@ impl InstanceBridge for Bridge {
         _deployment: &DeploymentId,
         _instance_id: &str,
         _snapshot: &SuspendedInstance,
-        _satisfied_wait_nodes: &[String],
+        _satisfied_wait_nodes: &[WaitKey],
         _aliases: &[AliasRecord],
         _timer_waits: &[TimerWaitRecord],
         _emissions: &[OutboxEmission],

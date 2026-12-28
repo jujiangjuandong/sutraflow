@@ -1,0 +1,6 @@
+labels:
+  "module": "ht-loop"
+  "tenant": "ht"
+  "version": "1.0.0"
+engine:
+  minContract: 1

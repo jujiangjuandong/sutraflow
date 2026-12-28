@@ -10,7 +10,7 @@ publish.workspace = true
 sutra-envref-spi = { path = "../sutra-envref-spi" }
 sutra-channels = { path = "../sutra-channels" }
 sutra-persistence = { path = "../sutra-persistence" }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 tracing = { workspace = true }
 uuid = { version = "1", features = ["v4"] }

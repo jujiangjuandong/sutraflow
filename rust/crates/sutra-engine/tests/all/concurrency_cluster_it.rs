@@ -87,7 +87,7 @@ async fn migrated_db() -> String {
         "concurrency_cluster_{}",
         DB_SEQ.fetch_add(1, Ordering::SeqCst)
     );
-    sqlx::query(&format!("CREATE DATABASE {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
         .execute(&admin)
         .await
         .expect("create database");

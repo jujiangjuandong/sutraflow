@@ -1,0 +1,44 @@
+{
+  "scenario": "HT15",
+  "title": "cancel sweeps tasks",
+  "run_id": "ht15-20261211-072447-334f3272",
+  "checks": [
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht15",
+      "status": "PASS",
+      "detail": "ht15-20261211072447-ac3dc5a1"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=c2e59cd4-26af-455b-bf31-d8645120bc1f"
+    },
+    {
+      "name": "ht15.cancel_http",
+      "status": "PASS",
+      "detail": "HTTP 200 {'instanceId': 'c2e59cd4-26af-455b-bf31-d8645120bc1f', 'deploymentId': 'dep-dd34f68cfabb5d3aeb0cc494', 'status': 'CANCELLED', 'persistedStatus': 'TERMINATED', 'retained': True}"
+    },
+    {
+      "name": "ht15.task_cancelled",
+      "status": "PASS",
+      "detail": "['069b639b-0f09-4ef3-82ca-1b442377220c', 'CANCELLED', 'ann', '', '3', 'c2e59cd4-26af-455b-bf31-d8645120bc1f', 'c2e59cd4-26af-455b-bf31-d8645120bc1f:2', 'ht']"
+    },
+    {
+      "name": "ht15.instance_terminal",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "ht15.cancel_audit",
+      "status": "PASS",
+      "detail": "1"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

@@ -1,0 +1,64 @@
+{
+  "scenario": "HT20-21",
+  "title": "channel userTask coexistence + no bypass",
+  "run_id": "ht20-21-20261206-092055-fb3b9122",
+  "checks": [
+    {
+      "name": "post_htl-start",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht2021",
+      "status": "PASS",
+      "detail": "ht2021-20261206092055-457b203d"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=359252e2-bb13-429e-b3f8-9ef220da4dfd"
+    },
+    {
+      "name": "ht21.managed_wait_bookkeeping",
+      "status": "PASS",
+      "detail": "['Review|WAITING|MESSAGE']"
+    },
+    {
+      "name": "ht21.gate_channel_on_review",
+      "status": "PASS",
+      "detail": "post htl-wait -> HTTP 500"
+    },
+    {
+      "name": "ht21.task_survives_gate_post",
+      "status": "PASS",
+      "detail": "['e77127eb-323f-4e2f-b262-afcc9c2f6f4e', 'OPEN', '', '', '1', '359252e2-bb13-429e-b3f8-9ef220da4dfd', '359252e2-bb13-429e-b3f8-9ef220da4dfd:2', 'ht']"
+    },
+    {
+      "name": "ht21.start_channel_no_bypass",
+      "status": "PASS",
+      "detail": "HTTP 409 row=['e77127eb-323f-4e2f-b262-afcc9c2f6f4e', 'OPEN', '', '', '1', '359252e2-bb13-429e-b3f8-9ef220da4dfd', '359252e2-bb13-429e-b3f8-9ef220da4dfd:2', 'ht']"
+    },
+    {
+      "name": "ht20.gate_is_message_wait",
+      "status": "PASS",
+      "detail": "['WaitGate|WAITING|MESSAGE']"
+    },
+    {
+      "name": "ht20.gate_mints_no_task",
+      "status": "PASS",
+      "detail": "[]"
+    },
+    {
+      "name": "ht20.gate_completes_via_channel",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht20.loop_returns_to_task",
+      "status": "PASS",
+      "detail": "['717e1a11-b4b5-42a9-bb0b-ab09885a4580']"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

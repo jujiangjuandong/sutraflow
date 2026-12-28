@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use sutra_persistence::snapshot::InstanceSnapshot;
 use sutra_persistence::step::{
     commit_step, commit_step_with_timers_releasing, write_step_in, StepAlias, StepSubject,
-    StepWait, StepWrite,
+    StepWait, StepWrite, WaitRef,
 };
 use sutra_persistence::stores::{
     AliasStore, InstanceStore, OutboxEntry, OutboxStore, PgAliasStore, PgInstanceStore,
@@ -66,10 +66,12 @@ fn step(instance_id: Uuid) -> StepWrite {
             node_id: "waitApproval".to_owned(),
             process_id: "loan".to_owned(),
             correlation_key: None,
+            activity_instance_id: None,
         }],
         resolved_waits: vec![],
         withdrawn_call_nodes: Vec::new(),
         inbox_seen: Vec::new(),
+        tasks: Vec::new(),
         aliases: vec![StepAlias {
             alias_name: "loanId".to_owned(),
             alias_value: "L-1".to_owned(),
@@ -339,10 +341,12 @@ async fn wait_to_wait_step_resolves_prior_frontier_and_writes_next() {
             node_id: "waitDisbursement".to_owned(),
             process_id: "loan".to_owned(),
             correlation_key: None,
+            activity_instance_id: None,
         }],
-        resolved_waits: vec!["waitApproval".to_owned()],
+        resolved_waits: vec![WaitRef::node("waitApproval")],
         withdrawn_call_nodes: Vec::new(),
         inbox_seen: Vec::new(),
+        tasks: Vec::new(),
         aliases: vec![],
         subjects: vec![],
         outbox: vec![],
@@ -430,10 +434,12 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
             node_id: "Call".to_owned(),
             process_id: "loan".to_owned(),
             correlation_key: None,
+            activity_instance_id: None,
         }],
         resolved_waits: vec![],
         withdrawn_call_nodes: Vec::new(),
         inbox_seen: Vec::new(),
+        tasks: Vec::new(),
         aliases: vec![],
         subjects: vec![],
         outbox: vec![call_request.clone(), other_send],
@@ -442,6 +448,7 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
         &pool,
         &park,
         &[StepTimerWait {
+            activity_instance_id: None,
             node_id: "Call#timeout".to_owned(),
             process_id: "loan".to_owned(),
             due_at: now,
@@ -466,9 +473,10 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
 
     // ---- the BACKOFF PARK: resolve the attempt's rows, withdraw its outbox rows ----------
     let backoff = StepWrite {
-        resolved_waits: vec!["Call".to_owned(), "Call#timeout".to_owned()],
+        resolved_waits: vec![WaitRef::node("Call"), WaitRef::node("Call#timeout")],
         withdrawn_call_nodes: vec!["Call".to_owned()],
         inbox_seen: Vec::new(),
+        tasks: Vec::new(),
         aliases: vec![],
         outbox: vec![],
         ..park.clone()
@@ -477,6 +485,7 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
         &pool,
         &backoff,
         &[StepTimerWait {
+            activity_instance_id: None,
             node_id: "Call".to_owned(),
             process_id: "loan".to_owned(),
             due_at: now,
@@ -512,9 +521,10 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
     let mut fresh_request = outbox_entry(instance_id, "attempt-2");
     fresh_request.node_id = Some("Call".to_owned());
     let redrive = StepWrite {
-        resolved_waits: vec!["Call".to_owned()],
+        resolved_waits: vec![WaitRef::node("Call")],
         withdrawn_call_nodes: Vec::new(),
         inbox_seen: Vec::new(),
+        tasks: Vec::new(),
         aliases: vec![],
         outbox: vec![fresh_request],
         ..park.clone()
@@ -523,6 +533,7 @@ async fn a_backoff_park_withdraws_the_dead_attempts_rows_and_the_redrive_resets_
         &pool,
         &redrive,
         &[StepTimerWait {
+            activity_instance_id: None,
             node_id: "Call#timeout".to_owned(),
             process_id: "loan".to_owned(),
             due_at: now,
@@ -566,7 +577,7 @@ async fn a_resume_step_retires_the_left_waits_key_and_a_later_iteration_revives_
     let instance_id = Uuid::new_v4();
     let aliases = PgAliasStore::new(pool.clone());
     let iteration = |key: &str, unique: bool| StepWrite {
-        resolved_waits: vec!["waitApproval".to_owned()],
+        resolved_waits: vec![WaitRef::node("waitApproval")],
         aliases: vec![StepAlias {
             alias_name: "turn".to_owned(),
             alias_value: key.to_owned(),
@@ -691,5 +702,130 @@ async fn reviving_a_unique_key_another_instance_owns_is_a_collision() {
     assert_eq!(
         aliases.find_live(&dep_a(), "turn", "T-1").await.unwrap(),
         Some(second)
+    );
+}
+
+// ===== SF03-A: managed human-task writes ride the step commit =====
+
+use sutra_persistence::step::StepTaskWrite;
+use sutra_persistence::stores::{NewHumanTask, PgHumanTaskStore, TASK_OPEN};
+
+fn new_human_task(instance_id: Uuid) -> NewHumanTask {
+    NewHumanTask {
+        instance_id,
+        process_id: "loan".into(),
+        process_version: "1".into(),
+        node_id: "Review".into(),
+        activity_instance_id: format!("{instance_id}:1"),
+        name: "Review".into(),
+        assignee: None,
+        candidate_users: vec!["ann".into()],
+        candidate_groups: vec![],
+        priority: 50,
+        due_date: None,
+        follow_up_date: None,
+        tenant_id: "t1".into(),
+    }
+}
+
+/// HT13's persistence half: the task row and the parked snapshot are ONE commit — after the
+/// step, both exist; there is no window where the instance parked without its task.
+#[ignore = "docker"]
+#[tokio::test]
+async fn step_creates_the_managed_task_row_atomically_with_the_snapshot() {
+    let pool = fresh_pool().await;
+    let instance_id = Uuid::new_v4();
+    let mut s = step(instance_id);
+    s.tasks = vec![StepTaskWrite::Create(new_human_task(instance_id))];
+
+    commit_step(&pool, &s).await.unwrap();
+
+    let store = PgHumanTaskStore::new(pool.clone());
+    let tasks = store
+        .list_for_instance(&dep_a(), instance_id)
+        .await
+        .unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].status, TASK_OPEN);
+    assert_eq!(tasks[0].node_id, "Review");
+    assert_eq!(tasks[0].activity_instance_id, format!("{instance_id}:1"));
+}
+
+/// HT14's persistence half: a `Complete` write whose guard matches nothing (task missing,
+/// terminal, or version moved) fails the WHOLE step — the token never advances on a task
+/// that did not actually complete, and no partial rows survive.
+#[ignore = "docker"]
+#[tokio::test]
+async fn a_complete_for_a_missing_task_rolls_back_the_whole_step() {
+    let pool = fresh_pool().await;
+    let instance_id = Uuid::new_v4();
+    let mut s = step(instance_id);
+    s.tasks = vec![StepTaskWrite::Complete {
+        task_id: Uuid::new_v4(),
+        expected_version: None,
+        actor: None,
+    }];
+
+    let err = commit_step(&pool, &s).await.unwrap_err();
+    assert!(
+        matches!(err, PersistenceError::InvalidArgument(_)),
+        "expected InvalidArgument, got {err:?}"
+    );
+
+    // Nothing from the step survived: no snapshot, no waits, no task rows.
+    let instances = PgInstanceStore::new(pool.clone());
+    assert!(instances
+        .load(&dep_a(), instance_id)
+        .await
+        .unwrap()
+        .is_none());
+    let store = PgHumanTaskStore::new(pool.clone());
+    assert!(store
+        .list_for_instance(&dep_a(), instance_id)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// The terminal sweep: `CancelInstance` cancels every open task of the instance inside the
+/// same commit that writes the terminal snapshot (HT15).
+#[ignore = "docker"]
+#[tokio::test]
+async fn cancel_instance_sweep_commits_with_the_terminal_step() {
+    let pool = fresh_pool().await;
+    let instance_id = Uuid::new_v4();
+
+    // First park creates two open tasks.
+    let mut park = step(instance_id);
+    let mut second = new_human_task(instance_id);
+    second.node_id = "Approve".into();
+    second.activity_instance_id = format!("{instance_id}:2");
+    park.tasks = vec![
+        StepTaskWrite::Create(new_human_task(instance_id)),
+        StepTaskWrite::Create(second),
+    ];
+    commit_step(&pool, &park).await.unwrap();
+
+    // The terminal step carries only the sweep.
+    let mut terminal = step(instance_id);
+    terminal.resolved_waits = vec![WaitRef::node("waitApproval")];
+    terminal.waits = vec![];
+    terminal.tasks = vec![StepTaskWrite::CancelInstance {
+        reason: "INSTANCE_TERMINATED".into(),
+    }];
+    commit_step(&pool, &terminal).await.unwrap();
+
+    let store = PgHumanTaskStore::new(pool.clone());
+    let tasks = store
+        .list_for_instance(&dep_a(), instance_id)
+        .await
+        .unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks.iter().all(|t| t.status == "CANCELLED"), "{tasks:?}");
+    assert!(
+        tasks
+            .iter()
+            .all(|t| t.cancel_reason.as_deref() == Some("INSTANCE_TERMINATED")),
+        "{tasks:?}"
     );
 }

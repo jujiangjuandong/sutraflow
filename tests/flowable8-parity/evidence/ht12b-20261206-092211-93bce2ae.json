@@ -1,0 +1,34 @@
+{
+  "scenario": "HT12b",
+  "title": "post-restart claim+complete",
+  "run_id": "ht12b-20261206-092211-93bce2ae",
+  "checks": [
+    {
+      "name": "ht12.task_survives_restart",
+      "status": "PASS",
+      "detail": "HTTP 200 status=OPEN"
+    },
+    {
+      "name": "ht12.claim_after_restart",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht12.complete_after_restart",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht12.row_completed",
+      "status": "PASS",
+      "detail": "['9e5460b8-22c8-4d71-938a-30043f3e38bf', 'COMPLETED', 'ann', '', '3', '7f669c69-6384-4832-82a1-cec434b4bf7d', '7f669c69-6384-4832-82a1-cec434b4bf7d:2', 'ht']"
+    },
+    {
+      "name": "ht12.instance_terminal",
+      "status": "PASS",
+      "detail": ""
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

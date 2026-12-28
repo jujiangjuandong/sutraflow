@@ -188,6 +188,10 @@ async fn the_backoff_grows_geometrically_and_clamps_at_max_delay() {
                     &BTreeMap::new(),
                     &parked.retry_attempts,
                     &BTreeMap::new(),
+                    0,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    None,
                 )
                 .await
                 .expect("the re-drive parks again"),
@@ -233,6 +237,10 @@ async fn the_timer_re_drive_re_executes_the_task_and_a_success_clears_the_counte
             &BTreeMap::new(),
             &parked.retry_attempts,
             &BTreeMap::new(),
+            0,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            None,
         )
         .await
         .expect("the re-drive succeeds this time");
@@ -282,6 +290,10 @@ async fn a_re_drive_that_fails_again_carries_the_attempt_count_forward() {
                 &BTreeMap::new(),
                 &first.retry_attempts,
                 &BTreeMap::new(),
+                0,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                None,
             )
             .await
             .unwrap(),
@@ -329,6 +341,10 @@ async fn the_last_attempt_fails_the_instance_under_retry_exhausted() {
             &BTreeMap::new(),
             &parked.retry_attempts,
             &BTreeMap::new(),
+            0,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            None,
         )
         .await
         .expect_err("the budget is spent — the pass fails");

@@ -64,7 +64,10 @@ pub async fn apply_migrations(
             continue;
         }
         for statement in split_statements(&script.sql) {
-            if let Err(e) = sqlx::raw_sql(&statement).execute(&mut *conn).await {
+            if let Err(e) = sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *conn)
+                .await
+            {
                 let mut msg = String::new();
                 let _ = write!(
                     msg,
@@ -128,7 +131,7 @@ mod tests {
             versions,
             vec![
                 101, 201, 301, 302, 304, 305, 401, 402, 501, 601, 603, 604, 605, 606, 701, 801,
-                803, 804, 1001, 1003
+                803, 804, 806, 1001, 1003
             ]
         );
     }

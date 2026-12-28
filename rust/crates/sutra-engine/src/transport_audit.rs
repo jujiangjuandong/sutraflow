@@ -156,6 +156,7 @@ impl EngineTransportAuditJournal {
             at: (self.clock)(),
             event_type,
             node_id: event.node_id.clone(),
+            activity_instance_id: None,
             diagnostic_code: event.diagnostic_code.clone(),
             diagnostic_json: event.diagnostic_json.clone(),
             payload_json: transport_audit_payload(capture, event),

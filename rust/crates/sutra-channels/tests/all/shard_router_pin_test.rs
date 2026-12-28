@@ -14,7 +14,7 @@ use sutra_channels::{
     shard_index_of, spawn_engine, AliasRecord, ChannelBinding, ChannelEngine, CodecRegistry,
     Diagnostic, DispatchOutcome, DrainingSink, EngineShard, InboundChain, InboundMessage,
     InstanceBridge, InstanceClaimOutcome, Namespace, OutboxEmission, ResolvedResume,
-    SuspendedInstance, TimerFireOutcome, TimerWaitRecord, ValidatorRegistry,
+    SuspendedInstance, TimerFireOutcome, TimerWaitRecord, ValidatorRegistry, WaitKey,
 };
 use sutra_executor::{DeploymentId, TaskRegistry, TimerFire, TokenExecutor, Variables};
 
@@ -131,7 +131,7 @@ impl InstanceBridge for SharedBridge {
         _deployment: &DeploymentId,
         instance_id: &str,
         _snapshot: &SuspendedInstance,
-        _satisfied_wait_nodes: &[String],
+        _satisfied_wait_nodes: &[WaitKey],
         _aliases: &[AliasRecord],
         _timer_waits: &[TimerWaitRecord],
         _emissions: &[OutboxEmission],

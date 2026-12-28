@@ -20,19 +20,28 @@ pub struct MySqlWaitStateStore {
 }
 
 const SQL_RECORD: &str = "INSERT INTO waiting_event \
-     (deployment_id, instance_id, node_id, process_id, correlation_key, status, created_at) \
-     VALUES (?, ?, ?, ?, ?, 'WAITING', CURRENT_TIMESTAMP(6)) \
+     (deployment_id, instance_id, node_id, activity_instance_id, process_id, correlation_key, \
+      status, created_at) \
+     VALUES (?, ?, ?, ?, ?, ?, 'WAITING', CURRENT_TIMESTAMP(6)) \
      ON DUPLICATE KEY UPDATE \
        process_id = VALUES(process_id), correlation_key = VALUES(correlation_key), \
        status = 'WAITING', resolved_at = NULL";
+
+/// V806 upgrade reconciliation (PostgreSQL reference: `SQL_CLEAR_UNSCOPED`) — delete the
+/// still-WAITING '' row a pre-V806 write left for this node before upserting the row under
+/// its real activity id.
+const SQL_CLEAR_UNSCOPED: &str = "DELETE FROM waiting_event \
+     WHERE deployment_id = ? AND instance_id = ? AND node_id = ? \
+       AND activity_instance_id = '' AND status = 'WAITING'";
 
 /// Fresh-incarnation upsert (PostgreSQL reference: `SQL_RECORD_FRESH`) — additionally resets
 /// the V803 timer columns, for a node the same step both resolved and re-parks (a channel-call
 /// `<q:retry>` re-drive must not carry the dead backoff's TIMER kind/due-at onto the fresh
 /// MESSAGE wait).
 const SQL_RECORD_FRESH: &str = "INSERT INTO waiting_event \
-     (deployment_id, instance_id, node_id, process_id, correlation_key, status, created_at) \
-     VALUES (?, ?, ?, ?, ?, 'WAITING', CURRENT_TIMESTAMP(6)) \
+     (deployment_id, instance_id, node_id, activity_instance_id, process_id, correlation_key, \
+      status, created_at) \
+     VALUES (?, ?, ?, ?, ?, ?, 'WAITING', CURRENT_TIMESTAMP(6)) \
      ON DUPLICATE KEY UPDATE \
        process_id = VALUES(process_id), correlation_key = VALUES(correlation_key), \
        status = 'WAITING', resolved_at = NULL, kind = 'MESSAGE', timer_due_at = NULL";
@@ -46,14 +55,15 @@ const SQL_RESOLVE_ALL: &str = "UPDATE waiting_event \
      WHERE deployment_id = ? AND instance_id = ? AND status = 'WAITING'";
 
 const SQL_RECORD_TIMER: &str = "INSERT INTO waiting_event \
-     (deployment_id, instance_id, node_id, process_id, correlation_key, status, created_at, \
-      kind, timer_due_at) \
-     VALUES (?, ?, ?, ?, NULL, 'WAITING', CURRENT_TIMESTAMP(6), 'TIMER', ?) \
+     (deployment_id, instance_id, node_id, activity_instance_id, process_id, correlation_key, \
+      status, created_at, kind, timer_due_at) \
+     VALUES (?, ?, ?, ?, ?, NULL, 'WAITING', CURRENT_TIMESTAMP(6), 'TIMER', ?) \
      ON DUPLICATE KEY UPDATE \
        process_id = VALUES(process_id), status = 'WAITING', resolved_at = NULL, \
        kind = 'TIMER', timer_due_at = VALUES(timer_due_at)";
 
-const SQL_CLAIM_DUE_TIMERS: &str = "SELECT instance_id, process_id, node_id, timer_due_at \
+const SQL_CLAIM_DUE_TIMERS: &str = "SELECT instance_id, process_id, node_id, \
+     activity_instance_id, timer_due_at \
      FROM waiting_event \
      WHERE deployment_id = ? AND kind = 'TIMER' AND status = 'WAITING' \
        AND timer_due_at <= ? \
@@ -78,17 +88,42 @@ impl MySqlWaitStateStore {
         instance_id: Uuid,
         process_id: &str,
         node_id: &str,
+        activity_instance_id: &str,
         correlation_key: Option<&str>,
     ) -> Result<()> {
+        Self::clear_unscoped_in(conn, deployment, instance_id, node_id, activity_instance_id)
+            .await?;
         sqlx::query(SQL_RECORD)
             .bind(deployment.as_str())
             .bind(instance_id)
             .bind(node_id)
+            .bind(activity_instance_id)
             .bind(process_id)
             .bind(correlation_key)
             .execute(conn)
             .await
             .map_err(PersistenceError::db("waiting_event recordWaiting"))?;
+        Ok(())
+    }
+
+    /// The V806 ''-row reconciliation, run ahead of every aii-scoped upsert.
+    async fn clear_unscoped_in(
+        conn: &mut MySqlConnection,
+        deployment: &DeploymentId,
+        instance_id: Uuid,
+        node_id: &str,
+        activity_instance_id: &str,
+    ) -> Result<()> {
+        if activity_instance_id.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(SQL_CLEAR_UNSCOPED)
+            .bind(deployment.as_str())
+            .bind(instance_id)
+            .bind(node_id)
+            .execute(conn)
+            .await
+            .map_err(PersistenceError::db("waiting_event clearUnscoped"))?;
         Ok(())
     }
 
@@ -99,12 +134,16 @@ impl MySqlWaitStateStore {
         instance_id: Uuid,
         process_id: &str,
         node_id: &str,
+        activity_instance_id: &str,
         correlation_key: Option<&str>,
     ) -> Result<()> {
+        Self::clear_unscoped_in(conn, deployment, instance_id, node_id, activity_instance_id)
+            .await?;
         sqlx::query(SQL_RECORD_FRESH)
             .bind(deployment.as_str())
             .bind(instance_id)
             .bind(node_id)
+            .bind(activity_instance_id)
             .bind(process_id)
             .bind(correlation_key)
             .execute(conn)
@@ -123,12 +162,16 @@ impl MySqlWaitStateStore {
         instance_id: Uuid,
         process_id: &str,
         node_id: &str,
+        activity_instance_id: &str,
         due_at: OffsetDateTime,
     ) -> Result<()> {
+        Self::clear_unscoped_in(conn, deployment, instance_id, node_id, activity_instance_id)
+            .await?;
         sqlx::query(SQL_RECORD_TIMER)
             .bind(deployment.as_str())
             .bind(instance_id)
             .bind(node_id)
+            .bind(activity_instance_id)
             .bind(process_id)
             .bind(to_db(due_at))
             .execute(conn)
@@ -185,6 +228,7 @@ impl MySqlWaitStateStore {
                     instance_id: row.try_get("instance_id").map_err(e)?,
                     process_id: crate::mysql::str_col(row, "process_id")?,
                     node_id: crate::mysql::str_col(row, "node_id")?,
+                    activity_instance_id: crate::mysql::str_col(row, "activity_instance_id")?,
                     due_at: from_db(due_at),
                 })
             })
@@ -232,6 +276,7 @@ impl WaitStateStore for MySqlWaitStateStore {
             instance_id,
             process_id,
             node_id,
+            "",
             correlation_key,
         )
         .await
@@ -272,8 +317,8 @@ impl WaitStateStore for MySqlWaitStateStore {
     ) -> Result<Vec<WaitingEvent>> {
         let status = filter.status.as_deref().unwrap_or(STATUS_WAITING);
         let mut qb: QueryBuilder<sqlx::MySql> = QueryBuilder::new(
-            "SELECT instance_id, process_id, node_id, correlation_key, status, created_at, \
-             resolved_at FROM waiting_event WHERE deployment_id = ",
+            "SELECT instance_id, process_id, node_id, activity_instance_id, correlation_key, \
+             status, created_at, resolved_at FROM waiting_event WHERE deployment_id = ",
         );
         qb.push_bind(deployment.as_str());
         qb.push(" AND status = ");
@@ -312,6 +357,7 @@ impl WaitStateStore for MySqlWaitStateStore {
                     instance_id: row.try_get("instance_id").map_err(e)?,
                     process_id: crate::mysql::str_col(row, "process_id")?,
                     node_id: crate::mysql::str_col(row, "node_id")?,
+                    activity_instance_id: crate::mysql::str_col(row, "activity_instance_id")?,
                     correlation_key: crate::mysql::opt_str_col(row, "correlation_key")?,
                     status: crate::mysql::str_col(row, "status")?,
                     created_at: from_db(created_at),

@@ -1,7 +1,10 @@
-# Flowable 8 Parity Matrix (SF01)
+# Flowable 8 Parity Matrix (SF01–SF04)
 
 Reference: Flowable `8.0.0` @ `0779d68e5a3385b74d8acb8bc37901ff54513249`.
-Subject: Sutra upstream `v0.9.0` @ `1f6dbb9322691c8a1754f25befe2f37c9aaa0567`.
+Subject: Sutra fork from upstream `v0.9.0` @ `1f6dbb9322691c8a1754f25befe2f37c9aaa0567`.
+SF03 evidence is recorded in `docs/SF03-HUMAN-TASK-ADR.md` and
+`docs/SF03-HT-PROBE-MATRIX.md`; SF04 evidence is updated through PAR-015
+in `docs/SF04-PROBE-MATRIX.md` (Flowable 8.0.0 + PostgreSQL 16).
 
 Status legend (exactly one per row — no mixed states):
 SUPPORTED / PARTIAL / MISSING / INCOMPATIBLE / NOT RUN /
@@ -41,33 +44,36 @@ tests/flowable8-parity/evidence).
 | B8 | Concurrent tokens / branch cancel | executor | PARTIAL | cancel on interrupting boundary tested; full matrix NOT RUN |
 | B9 | Deadlock / unjoinable | no explicit detection found | NOT RUN | needs fault-injection tests |
 
-## C. Human Task — highest priority gap
+## C. Human Task — SF03 implemented (was the highest priority gap)
 
-| # | Capability | Flowable 8 | Sutra v0.9.0 | Status |
+| # | Capability | Flowable 8 | Sutra (SF03 branch) | Status |
 |---|---|---|---|---|
-| C0 | Persisted task entity | ACT_RU_TASK full entity | **none** — `UserTask` is a channel wait-state (`model.rs:484`: id/name/channels only); no task table in `sutra-persistence/src/stores/` | **MISSING** |
-| C1 | assignee/owner/candidates/claim/assign/delegate/resolve/transfer | full TaskService | absent | MISSING |
-| C12 | todo/done queries, task history, identity links, priority/due/follow-up, comments, attachments | full | absent | MISSING |
-| C13 | tenant/task permission isolation | identity links + candidate checks | absent (deployment-RLS only) | MISSING |
+| C0 | Persisted task entity | ACT_RU_TASK full entity | `human_task` table (engine DB, V15xx migrations) — task_id, tenant, process_instance/activity_instance/execution ids, definition key, assignee/owner, status, priority, due/follow-up, claimed/completed_at, revision; `<q:task>` BPMN binding (`docs/SF03-HUMAN-TASK-ADR.md`) | SUPPORTED — HT01 |
+| C1 | assignee/owner/candidates/claim/assign/delegate/resolve | full TaskService | claim/unclaim/assign/delegate/resolve/complete + instance-cancel sweep, all in the step-commit transaction; channel `userTask` (`<q:source>`) untouched | SUPPORTED — HT02–HT09, HT15, HT20 |
+| C12 | todo/done queries, task history, identity links, priority/due/follow-up, comments, task variables | full | `GET …/tasks` (status/assignee/candidate/instance filters, paging), `…/history`, `…/comments`, `…/identity-links`, `…/variables`; TASK_* audit events | SUPPORTED — HT10, HT24, HT22 |
+| C13 | tenant/task permission isolation | identity links + candidate checks | `TaskIdentityProvider` SPI (claims-only default, `inventory` pluggable, fail-closed), candidate user+group checks, tenant-scoped queries, deployment RLS | SUPPORTED — HT03, HT05, HT11, HT24 |
 
-Conclusion: upstream userTask = "park until a message arrives on a bound
-channel". A real Human Task engine must be **added** (new store + API +
-executor integration) — it does not require rewriting the executor; see
-ENGINE-GAP-ANALYSIS §C and ROADMAP SF03.
+Not yet at Flowable depth (honest gaps): no standalone task-cancel REST verb
+(cancel arrives via instance cancel / interrupting boundary — HT15/HT16), no
+attachment store, no task due-date scheduler actions, MI-over-userTask still
+fails closed (D9). Evidence: `tests/flowable8-parity/evidence/ht*-*.json`,
+24/24 probes in `docs/SF03-HT-PROBE-MATRIX.md`.
 
 ## D. Multi-instance
 
-| # | Capability | Sutra | Status | Evidence |
+| # | Capability | Sutra implementation | Status | Evidence / boundary |
 |---|---|---|---|---|
-| D1 | Parallel / sequential MI node | `MultiInstance{sequential}` | PARTIAL | structure exists; execution semantics see D7/D8 |
-| D2 | collection / element variable | `loop_data_input_ref`, `input_data_item` | PARTIAL | executor.rs:4096-4228 |
-| D3 | loopCardinality / completionCondition | present (FEEL) | PARTIAL | executor.rs:4106-4139 |
-| D4 | nrOf* instance counters | not found in model | MISSING | — |
-| D5 | 会签/或签/顺序签 voting semantics | completion_condition only; no voting semantics | MISSING | — |
-| D6 | dynamic add/remove sign, sibling cancel, per-instance vars, idempotent complete | not found | MISSING | — |
-| D7 | `isSequential` honored at execution | parsed into the model (`model.rs:560`, `loader.rs:1685`) but the `Node::MultiInstance` arm destructures with `..` and drops it (`executor.rs:1497-1504`); `run_multi_instance` takes no `sequential` parameter (`executor.rs:4096-4105`) | MISSING | Agent 00 finding, source-verified |
-| D8 | parallel MI = concurrent executions | `run_multi_instance` is a `for` loop calling `execute_inner` per iteration (`executor.rs:4111-4123`); no token/execution fan-out — parallel MI is serialized inside a single pass | MISSING | Agent 00 finding, source-verified |
-| D9 | MI over userTask / persisted MI human tasks | `execute_inner` accepts only ServiceTask/ScriptTask/ManualTask/CallActivity/SubProcess; `UserTask` falls into the `other =>` fatal arm (`executor.rs:4291-4328`) — fails closed; no persisted MI task execution exists | MISSING | Agent 00 finding, source-verified |
+| D1 | Parallel / sequential MI node | Durable `MiRecord` / `MiIteration`; per-iteration AII and independent waits | SUPPORTED | PAR-010, PAR-012, PAR-013, RESTART-MI |
+| D2 | Collection / element variable | `loopDataInputRef` FEEL collection resolution; typed per-iteration `inputDataItem` capture | SUPPORTED for input collection | PAR-014 19/19; `loopDataOutputRef` remains unmodeled |
+| D3 | loopCardinality / completionCondition | Cardinality + live FEEL completion condition evaluated as iterations complete | SUPPORTED | PAR-010 and PAR-015 16/16 |
+| D4 | nrOfInstances / nrOfActiveInstances / nrOfCompletedInstances | Published during MI execution and updated on start/completion; outer values restored when MI scope leaves | SUPPORTED | PAR-015 16/16; executor unit tests |
+| D5 | 会签/或签/顺序签 voting semantics | No dedicated voting model; applications can express simple early exit with completionCondition | MISSING | SF04-late; completionCondition is not a full voting service |
+| D6 | Dynamic add/remove instances | No runtime MI instance add/remove API; sibling cancellation on completionCondition is supported | PARTIAL | Dynamic add/remove deferred to SF05; PAR-015 verifies sibling cancellation |
+| D7 | `isSequential` honored at execution | Sequential MI starts at most one unfinished iteration and starts the next only after completion | SUPPORTED | PAR-013 17/17; RESTART-MI 14/14 |
+| D8 | Parallel MI independent executions / waits | Parallel MI fans out independent iteration state and allows multiple same-node waits keyed by AII; this is logical BPMN concurrency, not a claim of one OS thread per iteration | SUPPORTED | PAR-012 22/22; PAR-014 19/19 |
+| D9 | MI over userTask / persisted MI human tasks | One managed task per iteration; independent claim/complete; early-exit cancellation is transactional | SUPPORTED | PAR-011 11/11, PAR-012 22/22, PAR-013 17/17, PAR-015 16/16 |
+
+Remaining per-inner-kind gaps are tracked separately: MI over CallActivity/SubProcess, MI over message/timer catch activities, and per-iteration timer-boundary scheduling have not yet earned a SUPPORTED claim. See `docs/SF04-PROBE-MATRIX.md`.
 
 ## E. Dynamic state migration
 
@@ -131,7 +137,7 @@ ENGINE-GAP-ANALYSIS §C and ROADMAP SF03.
 | K2 | admin surface closed by default; auth-key or OIDC | `/admin/*` → 503 until configured | SUPPORTED | observed at startup |
 | K3 | secrets by reference only | `env:`/`secret:`/`${…}`/vendor schemes; literals rejected at package time | SUPPORTED | rule 6 + package validation |
 | K4 | audit encryption | `data_key` store, envelope encryption, blind index | PARTIAL | source-verified; live encryption NOT RUN |
-| K5 | tenant model beyond deployment label | tenant ≈ package label + RLS; no cross-tenant identity | MISSING | needs Identity Provider SPI (SF03-C) |
+| K5 | tenant model beyond deployment label | `TaskPrincipal.tenant_id` from verified claims + tenant-scoped task queries + deployment RLS; no cross-tenant identity directory | PARTIAL | SF03-C; HT11; full IdP directory still external via `TaskIdentityProvider` SPI |
 | K6 | XXE / expression sandbox / SSRF probes | not verified | NOT RUN | dedicated tests needed (SF08) |
 
 ## L. API & SDK
@@ -139,7 +145,7 @@ ENGINE-GAP-ANALYSIS §C and ROADMAP SF03.
 | # | Capability | Sutra | Status | Evidence |
 |---|---|---|---|---|
 | L1 | engine REST surface | health, deployments (+OpenAPI), instances list/get/cancel, channels, external-tasks fetch-and-lock/complete/failure, admin deployments/instances/history/cancel/migrate/dead-letters/erase | SUPPORTED | server.rs:925-1790 route table |
-| L2 | Task API | none — no task entity | MISSING | §C |
+| L2 | Task API | `GET/POST /deployments/{d}/tasks[/{id}[/claim|unclaim|assign|delegate|resolve|complete|history|comments|identity-links|variables]]` (server.rs:1807-1827) | SUPPORTED | SF03; HT01–HT24 live probes |
 | L3 | Job API | none — `timer_schedule` internal only | MISSING | — |
 | L4 | Rust embedded SDK | `sutra-engine` is a lib (embeddable in principle) | PARTIAL | no formal SDK crate |
 | L5 | OpenAPI coverage | generated per deployment | PARTIAL | no Task/Job surface to describe yet |
@@ -171,7 +177,7 @@ ENGINE-GAP-ANALYSIS §C and ROADMAP SF03.
 | M20 | config & package validation | `sutra lint`, secret-literal rejection, contract checks | SUPPORTED | tier-1 + package validation |
 | M21 | secret lifecycle ops | `env:`/`secret:`/vendor refs; `sutra crypto` KEK-wrap provisioning | PARTIAL | rotation NOT RUN |
 | M22 | deployment-scoped RLS | per-deployment policies; BYPASSRLS startup refusal | SUPPORTED | verified live (K1) |
-| M23 | multi-tenant identity ops | tenant ≈ deployment label; no cross-tenant identity model | MISSING | needs Identity Provider SPI (SF03-C, K5) |
+| M23 | multi-tenant identity ops | `TaskIdentityProvider` SPI + OIDC bearer auth for task routes; claims→principal mapping built-in, external directories pluggable | PARTIAL | SF03-C; HT probes run real RS256 tokens |
 | M24 | alerting / SLO runbooks | none | MISSING | — |
 
 ## N. Long-term
@@ -197,10 +203,40 @@ ENGINE-GAP-ANALYSIS §C and ROADMAP SF03.
 - M: 24 rows — SUPPORTED 7, PARTIAL 11, NOT RUN 3, MISSING 3
 - N: 1 row — MISSING 1
 
-Totals (95 numbered rows):
+Historical SF01 baseline totals (95 numbered rows; superseded by the SF03/SF04 deltas below):
 SUPPORTED 27 · PARTIAL 39 · MISSING 20 · NOT RUN 7 ·
 ACCEPTED_DIVERGENCE 2 · INCOMPATIBLE 0 · BLOCKED 0
 
-Headline P0: Human Task entity (C0–C13), Multi-instance execution depth —
-`sequential` ignored, no concurrent executions, no MI userTask (D4–D9),
-migration depth (E1), signal/conditional events (F1–F2).
+Historical SF01 headline gaps (superseded by the SF03/SF04 updates below): Human Task entity, Multi-instance execution depth, migration depth, and signal/conditional events.
+
+## Historical SF03 delta (2026-12-08; SF04 updates follow)
+
+Rows changed since the SF01 baseline above: **C0, C1, C12, C13** MISSING →
+SUPPORTED (24/24 live HT probes, real PostgreSQL 16 + RS256 OIDC);
+**L2** MISSING → SUPPORTED; **K5, M23** MISSING → PARTIAL.
+SF03-adjusted totals over the same 95 rows:
+SUPPORTED 32 · PARTIAL 41 · MISSING 13 · NOT RUN 7 ·
+ACCEPTED_DIVERGENCE 2 · INCOMPATIBLE 0 · BLOCKED 0.
+Remaining honest gaps: MI depth (D4–D9 unchanged — parallel MI still serial,
+`sequential` still ignored, MI userTask fails closed), task attachments,
+task-due scheduler actions, standalone task-cancel verb, full IdP directory
+(K5/M23 stay PARTIAL).
+
+## SF04 implementation delta (updated 2026-12-28)
+
+SF04-A/B are implemented on `agent/sf03-a-human-task-entity`. Evidence:
+`docs/SF04-PROBE-MATRIX.md`, PAR-011..PAR-015 and RESTART-MI JSON files.
+
+- D1, D3, D4, D7, D8 and D9 are now SUPPORTED within the explicitly tested
+  scope described in section D.
+- D2 is SUPPORTED for collection input (`loopDataInputRef`) by PAR-014;
+  output collection (`loopDataOutputRef`) remains unmodeled.
+- D5 remains MISSING (voting semantics).
+- D6 remains PARTIAL: dynamic add/remove is deferred to SF05; cancellation
+  of outstanding siblings after a satisfied completionCondition is verified
+  by PAR-015.
+- Per-iteration timer-boundary scheduling and MI over CallActivity/SubProcess
+  or message/timer catch inner activities remain unverified.
+
+Aggregate matrix totals are intentionally not repeated here until the full
+95-row status set is recomputed from the updated table.

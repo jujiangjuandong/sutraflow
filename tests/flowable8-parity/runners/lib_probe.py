@@ -25,7 +25,9 @@ PG_CONTAINER = "sutraflow-postgres"
 ENGINE_DB = "sutra"
 AUDIT_DB = "sutra_audit"
 PACKAGES_HOST_DIR = ROOT.parents[1] / "deploy" / "sutraflow-dev" / "packages"
-SUTRA_CLI = ROOT.parents[1] / "rust" / "target" / "release" / "sutra"
+_SUTRA_CLI_RELEASE = ROOT.parents[1] / "rust" / "target" / "release" / "sutra"
+_SUTRA_CLI_DEBUG = ROOT.parents[1] / "rust" / "target" / "debug" / "sutra"
+SUTRA_CLI = _SUTRA_CLI_RELEASE if _SUTRA_CLI_RELEASE.exists() else _SUTRA_CLI_DEBUG
 
 
 class InfraFailure(Exception):
@@ -129,6 +131,11 @@ class Flowable:
                 t = "integer"
             elif isinstance(value, float):
                 t = "double"
+            elif isinstance(value, (list, dict)):
+                # JSON-typed variable: Flowable's REST API wants the raw JSON
+                # value, not a serialized string (a string reads as a String,
+                # not a Collection, and MI fan-out then sees zero iterations).
+                t = "json"
             else:
                 t = "string"
             out.append({"name": name, "value": value, "type": t})

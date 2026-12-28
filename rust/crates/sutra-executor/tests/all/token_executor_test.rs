@@ -772,6 +772,10 @@ async fn resume_notifies_on_instance_resumed_not_a_second_started() {
             &std::collections::BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
+            0,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            None,
         )
         .await
         .unwrap();
@@ -856,6 +860,10 @@ async fn resume_rejects_a_blank_wait_node() {
             &std::collections::BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
+            0,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            None,
         )
         .await
         .unwrap_err();

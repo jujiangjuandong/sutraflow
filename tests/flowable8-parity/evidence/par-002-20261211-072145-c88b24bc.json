@@ -1,0 +1,179 @@
+{
+  "scenario": "PAR-002",
+  "title": "XOR branch",
+  "run_id": "par-002-20261211-072145-c88b24bc",
+  "branches": {
+    "route-a": {
+      "flowable_wait": [
+        "TaskA"
+      ],
+      "flowable_end": "EndA",
+      "sutra_wait": [
+        "TaskA"
+      ],
+      "sutra_audit": [
+        "INSTANCE_STARTED",
+        "NODE_LEFT:Start",
+        "NODE_ENTERED:TaskA",
+        "INSTANCE_SUSPENDED",
+        "INSTANCE_RESUMED",
+        "NODE_LEFT:TaskA",
+        "NODE_LEFT:EndA",
+        "INSTANCE_COMPLETED"
+      ]
+    },
+    "route-b": {
+      "flowable_wait": [
+        "TaskB"
+      ],
+      "flowable_end": "EndB",
+      "sutra_wait": [
+        "TaskB"
+      ],
+      "sutra_audit": [
+        "INSTANCE_STARTED",
+        "NODE_LEFT:Start",
+        "NODE_ENTERED:TaskB",
+        "INSTANCE_SUSPENDED",
+        "INSTANCE_RESUMED",
+        "NODE_LEFT:TaskB",
+        "NODE_LEFT:EndB",
+        "INSTANCE_COMPLETED"
+      ]
+    }
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par002-xor.sutra -> dep-13dcbb6d4e412fc0fd19e593"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.route-a.wait_node",
+      "status": "PASS",
+      "detail": "tasks=['TaskA'] expected [TaskA]"
+    },
+    {
+      "name": "fb.route-a.complete_http",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "fb.route-a.runtime_gone",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "fb.route-a.end_node",
+      "status": "PASS",
+      "detail": "endActivityId=EndA"
+    },
+    {
+      "name": "sutra.post_par2-start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.instance_found",
+      "status": "PASS",
+      "detail": "iid=8d32f45c-4ed3-4629-97d3-ebd469867ea3"
+    },
+    {
+      "name": "su.route-a.wait_node",
+      "status": "PASS",
+      "detail": "waiting=['TaskA'] expected [TaskA]"
+    },
+    {
+      "name": "su.route-a.resume_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.terminal",
+      "status": "PASS",
+      "detail": "instance_state.terminal_at"
+    },
+    {
+      "name": "su.route-a.end_node",
+      "status": "PASS",
+      "detail": "seq=['INSTANCE_STARTED', 'NODE_LEFT:Start', 'NODE_ENTERED:TaskA', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_LEFT:TaskA', 'NODE_LEFT:EndA', 'INSTANCE_COMPLETED']"
+    },
+    {
+      "name": "su.route-a.alias_retired",
+      "status": "PASS",
+      "detail": "alias live=false"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.route-b.wait_node",
+      "status": "PASS",
+      "detail": "tasks=['TaskB'] expected [TaskB]"
+    },
+    {
+      "name": "fb.route-b.complete_http",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "fb.route-b.runtime_gone",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "fb.route-b.end_node",
+      "status": "PASS",
+      "detail": "endActivityId=EndB"
+    },
+    {
+      "name": "sutra.post_par2-start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.instance_found",
+      "status": "PASS",
+      "detail": "iid=26775719-20f3-4eef-a42f-c79265de1431"
+    },
+    {
+      "name": "su.route-b.wait_node",
+      "status": "PASS",
+      "detail": "waiting=['TaskB'] expected [TaskB]"
+    },
+    {
+      "name": "su.route-b.resume_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.terminal",
+      "status": "PASS",
+      "detail": "instance_state.terminal_at"
+    },
+    {
+      "name": "su.route-b.end_node",
+      "status": "PASS",
+      "detail": "seq=['INSTANCE_STARTED', 'NODE_LEFT:Start', 'NODE_ENTERED:TaskB', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_LEFT:TaskB', 'NODE_LEFT:EndB', 'INSTANCE_COMPLETED']"
+    },
+    {
+      "name": "su.route-b.alias_retired",
+      "status": "PASS",
+      "detail": "alias live=false"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

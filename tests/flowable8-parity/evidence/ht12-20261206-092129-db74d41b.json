@@ -1,0 +1,14 @@
+{
+  "scenario": "HT12",
+  "title": "engine restart durability",
+  "run_id": "ht12-20261206-092129-db74d41b",
+  "checks": [
+    {
+      "name": "ht12.task_parked",
+      "status": "PASS",
+      "detail": "9e5460b8-22c8-4d71-938a-30043f3e38bf iid=7f669c69-6384-4832-82a1-cec434b4bf7d"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

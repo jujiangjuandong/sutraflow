@@ -1,0 +1,6 @@
+labels:
+  "module": "ht-par"
+  "tenant": "ht"
+  "version": "1.0.0"
+engine:
+  minContract: 1

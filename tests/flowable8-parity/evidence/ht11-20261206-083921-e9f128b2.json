@@ -1,0 +1,54 @@
+{
+  "scenario": "HT11",
+  "title": "cross-tenant isolation",
+  "run_id": "ht11-20261206-083921-e9f128b2",
+  "checks": [
+    {
+      "name": "post_htb-start",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht11",
+      "status": "PASS",
+      "detail": "ht11-20261206083921-936c1549"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=7c69dadf-1b02-45dd-a2f3-e85c3092534b"
+    },
+    {
+      "name": "ht11.other_tenant_row",
+      "status": "PASS",
+      "detail": "['30ff506f-0c11-481a-b5ed-12b6a37ab81d', 'OPEN', '', '', '1', '7c69dadf-1b02-45dd-a2f3-e85c3092534b', '7c69dadf-1b02-45dd-a2f3-e85c3092534b:2', 'other']"
+    },
+    {
+      "name": "ht11.cross_tenant_get_404",
+      "status": "PASS",
+      "detail": "HTTP 404"
+    },
+    {
+      "name": "ht11.cross_tenant_claim_404",
+      "status": "PASS",
+      "detail": "HTTP 404"
+    },
+    {
+      "name": "ht11.list_hides_other",
+      "status": "PASS",
+      "detail": "0 visible"
+    },
+    {
+      "name": "ht11.same_tenant_claim",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht11.same_tenant_complete",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

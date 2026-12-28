@@ -1,0 +1,24 @@
+{
+  "scenario": "HT22-VERIFY",
+  "title": "audit outage recovery \u2014 post-hoc verification",
+  "run_id": "ht22-verify-20261207-032347-9e8770f0",
+  "checks": [
+    {
+      "name": "ht22.complete_after_recovery",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht22.all_task_events_shipped",
+      "status": "PASS",
+      "detail": "['TASK_CREATED', 'TASK_CLAIMED', 'TASK_COMPLETED']"
+    },
+    {
+      "name": "ht22.task_seq_band",
+      "status": "PASS",
+      "detail": "1000000000,1000000001,1000000002"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

@@ -17,7 +17,7 @@ time = { workspace = true }
 # Only to name the SPI's uniform spawn signature types (`Option<PgPool>`, `Handle`); knative
 # uses neither a datasource nor a spawn runtime (push-based over the shared HTTP listener,
 # like the HTTP transport). Same sqlx build as the rest of the tree so the `PgPool` type matches.
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid"] }
 # `sync` + `time`: the `ack-mode: on-complete` response-hold (oneshot settle handover +
 # the bounded `on-complete.hold-timeout`) — see `knative::router`.
 tokio = { version = "1", features = ["rt", "sync", "time"] }

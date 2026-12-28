@@ -1,0 +1,122 @@
+{
+  "scenario": "PAR-008",
+  "title": "non-interrupting timer boundary",
+  "run_id": "par-008-20261204-054225-99657fe8",
+  "observations": {
+    "fb_wait_after_timer": [
+      "WaitTask"
+    ],
+    "fb_activities": [
+      "EndLate",
+      "EndOnTime",
+      "Start",
+      "TimerB",
+      "WaitTask",
+      "f1",
+      "f2",
+      "f3"
+    ],
+    "su_wait_after_timer": [
+      "WaitTask"
+    ],
+    "su_audit": [
+      "INSTANCE_STARTED",
+      "NODE_LEFT:Start",
+      "NODE_ENTERED:WaitTask",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "NODE_ENTERED:WaitTask",
+      "NODE_LEFT:TimerB",
+      "NODE_LEFT:EndLate",
+      "INSTANCE_SUSPENDED",
+      "INSTANCE_RESUMED",
+      "NODE_LEFT:WaitTask",
+      "NODE_LEFT:EndOnTime",
+      "INSTANCE_COMPLETED"
+    ]
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par008-timer-nonint.sutra -> dep-f1918eae59f8ad2bf10f818f"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.wait",
+      "status": "PASS",
+      "detail": "['WaitTask']"
+    },
+    {
+      "name": "fb.boundary_fired",
+      "status": "PASS",
+      "detail": "EndLate reached"
+    },
+    {
+      "name": "fb.host_still_waiting",
+      "status": "PASS",
+      "detail": "tasks=['WaitTask'] (non-interrupting keeps wait)"
+    },
+    {
+      "name": "fb.runtime_gone",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "fb.both_paths",
+      "status": "PASS",
+      "detail": "['EndLate', 'EndOnTime', 'Start', 'TimerB', 'WaitTask', 'f1', 'f2', 'f3']"
+    },
+    {
+      "name": "sutra.post_par8-start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.instance_found",
+      "status": "PASS",
+      "detail": "iid=0c1fd5c4-fa2e-448b-91ae-7a8526d553b8"
+    },
+    {
+      "name": "su.wait",
+      "status": "PASS",
+      "detail": "['WaitTask']"
+    },
+    {
+      "name": "su.boundary_fired",
+      "status": "PASS",
+      "detail": "EndLate in audit"
+    },
+    {
+      "name": "su.host_still_waiting",
+      "status": "PASS",
+      "detail": "waits=['WaitTask']"
+    },
+    {
+      "name": "su.resume_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "sutra.terminal",
+      "status": "PASS",
+      "detail": "instance_state.terminal_at"
+    },
+    {
+      "name": "su.both_paths",
+      "status": "PASS",
+      "detail": "['INSTANCE_STARTED', 'NODE_LEFT:Start', 'NODE_ENTERED:WaitTask', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_ENTERED:WaitTask', 'NODE_LEFT:TimerB', 'NODE_LEFT:EndLate', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_LEFT:WaitTask', 'NODE_LEFT:EndOnTime', 'INSTANCE_COMPLETED']"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

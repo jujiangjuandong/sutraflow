@@ -13,7 +13,9 @@ publish.workspace = true
 # PG-only build (`--no-default-features`).
 default = ["mysql", "mssql"]
 # MySQL + MariaDB (one dialect module: MariaDB 10.6+/11 speaks the same SQL surface).
-mysql = ["sqlx/mysql"]
+# `mysql-rsa` keeps non-TLS caching_sha2_password full auth working; sqlx 0.9 makes it opt-in
+# and moves it to rsa 0.10 (RUSTSEC-2023-0071).
+mysql = ["sqlx/mysql-rsa"]
 # Microsoft SQL Server 2022 via the TDS client stack (sqlx has no MSSQL driver).
 mssql = ["dep:tiberius", "dep:tokio", "dep:tokio-util"]
 
@@ -30,11 +32,12 @@ sutra-crypto = { path = "../sutra-crypto" }
 base64 = { workspace = true }
 uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
-sqlx = { version = "0.8", default-features = false, features = [
+sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",
     "postgres",
     "uuid",
     "time",
+    "json",
 ] }
 # MSSQL dialect (feature `mssql`): TDS 7.3+ protocol client, TLS via rustls, `time` type
 # mappings for DATETIME2. tokio supplies the TCP socket, tokio-util the AsyncRead/Write

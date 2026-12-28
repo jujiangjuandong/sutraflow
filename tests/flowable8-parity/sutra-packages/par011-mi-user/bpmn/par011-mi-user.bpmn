@@ -13,6 +13,9 @@
     </bpmn:startEvent>
     <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="MIUser"/>
     <bpmn:userTask id="MIUser" name="MI user task x2">
+      <bpmn:extensionElements>
+        <q:task candidateUsers="ann,alice,bob" candidateGroups="finance" priority="50"/>
+      </bpmn:extensionElements>
       <bpmn:incoming>f1</bpmn:incoming><bpmn:outgoing>f2</bpmn:outgoing>
       <bpmn:multiInstanceLoopCharacteristics isSequential="false">
         <bpmn:loopCardinality>2</bpmn:loopCardinality>

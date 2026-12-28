@@ -19,7 +19,7 @@ use sutra_channels::{
     Diagnostic, DispatchOutcome, DrainingSink, InMemoryAliasStore, InMemoryCapacityPools,
     InMemoryConcurrencyStore, InboundChain, InboundMessage, InstanceBridge, InstanceClaimOutcome,
     Namespace, OutboxEmission, SessionEnd, SlotAcquisition, SlotDirection, SlotRequest,
-    SuspendedInstance, TimerWaitRecord, ValidatorRegistry, CAPACITY_CALL_HEADER,
+    SuspendedInstance, TimerWaitRecord, ValidatorRegistry, WaitKey, CAPACITY_CALL_HEADER,
     CAPACITY_POOL_HEADER,
 };
 use sutra_executor::{
@@ -265,7 +265,7 @@ impl InstanceBridge for MemBridge {
         _deployment: &DeploymentId,
         instance_id: &str,
         snapshot: &SuspendedInstance,
-        _satisfied_wait_nodes: &[String],
+        _satisfied_wait_nodes: &[WaitKey],
         aliases: &[AliasRecord],
         _timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],

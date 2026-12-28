@@ -62,7 +62,7 @@ async fn fresh_pool() -> PgPool {
         .await
         .expect("admin pool");
     let db = format!("transport_audit_{}", DB_SEQ.fetch_add(1, Ordering::SeqCst));
-    sqlx::query(&format!("CREATE DATABASE {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
         .execute(&admin)
         .await
         .expect("create database");
@@ -193,6 +193,7 @@ fn engine_row(instance: Uuid, seq: i32, event_type: &str) -> AuditEventRow {
         at: time::OffsetDateTime::now_utc(),
         event_type: event_type.into(),
         node_id: None,
+        activity_instance_id: None,
         diagnostic_code: None,
         diagnostic_json: None,
         payload_json: "{}".into(),

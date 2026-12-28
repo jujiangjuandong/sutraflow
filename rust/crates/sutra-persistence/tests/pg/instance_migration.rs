@@ -68,6 +68,7 @@ async fn parked(pool: &sqlx::PgPool, instance: Uuid) {
         instance,
         "loan",
         "waitApproval#timeout",
+        "",
         now_micros() + time::Duration::hours(1),
     )
     .await
@@ -91,6 +92,7 @@ async fn parked(pool: &sqlx::PgPool, instance: Uuid) {
                 at: now_micros(),
                 event_type: "NODE_ENTERED".to_owned(),
                 node_id: Some("waitApproval".to_owned()),
+                activity_instance_id: None,
                 diagnostic_code: None,
                 diagnostic_json: None,
                 payload_json: "{}".to_owned(),

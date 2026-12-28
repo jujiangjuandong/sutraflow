@@ -1,0 +1,39 @@
+{
+  "scenario": "HT02",
+  "title": "candidate claim",
+  "run_id": "ht02-20261211-072438-f1b60c6a",
+  "checks": [
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht02",
+      "status": "PASS",
+      "detail": "ht02-20261211072438-24cd8f18"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=070006c4-a754-4919-a462-2df02b1bd57f"
+    },
+    {
+      "name": "ht02.claim_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': '1fe7c9f7-2fff-4a55-947a-8e632989d8c0', 'deployment': 'dep-dd34f68cfabb5d3aeb0cc494', 'tenantId': 'ht', 'instanceId': '070006c4-a754-4919-a462-2df02b1bd57f', 'processId': 'ht-probe', 'processVersion': '1.0.0', 'nodeId': 'Review', 'activityInstanceId': '070006c4-a754-4919-a462-2df02b1bd57f:2', 'name': 'Manager review', 'status': 'ASSIGNED', 'assignee': 'ann', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 75, 'dueDate': None, 'followUpDate': None, 'version': 2, 'createdAt': [2026, 345, 7, 24, 38, 476628000, 0, 0, 0], 'claimedAt': [2026, 345, 7, 24, 39, 22060000, 0, 0, 0], 'assignedAt': [2026, 345, 7, 24, 39, 22060000, 0, 0, 0], 'completedAt': None, 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "ht02.assigned_ann",
+      "status": "PASS",
+      "detail": "['1fe7c9f7-2fff-4a55-947a-8e632989d8c0', 'ASSIGNED', 'ann', '', '2', '070006c4-a754-4919-a462-2df02b1bd57f', '070006c4-a754-4919-a462-2df02b1bd57f:2', 'ht']"
+    },
+    {
+      "name": "ht02.claim_audit",
+      "status": "PASS",
+      "detail": "1"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

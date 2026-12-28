@@ -1,0 +1,12 @@
+-- sutra:no-transaction
+-- The activity-instance identity of the activation a node event belongs to
+-- (`<instance_id>:<activation_seq>`, minted per node entry — the SF02
+-- execution-identity ADR). Two activations of the same node (a loop re-entry,
+-- a multi-instance iteration) carry different ids; the id is seeded from the
+-- persisted `sutra.activationSeq` high-water so it survives suspend/resume and
+-- engine restart.
+--
+-- NULL on instance-lifecycle events (INSTANCE_*), transport events, rows written
+-- before activity identity existed, and on engines running a build that predates
+-- the field — readers must treat it as optional, exactly like `node_id`.
+ALTER TABLE audit_event ADD COLUMN IF NOT EXISTS activity_instance_id VARCHAR(128);

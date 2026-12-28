@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:q="urn:sutra:q:1.0"
+                  id="Definitions_par014" targetNamespace="urn:sutra:parity:par014:1.0.0">
+  <bpmn:process id="par014-mi-coll" name="PAR-014 collection MI userTask" isExecutable="true">
+    <bpmn:extensionElements><q:audit events="all"/></bpmn:extensionElements>
+    <bpmn:startEvent id="Start">
+      <bpmn:extensionElements>
+        <q:source channel="par14-start"/>
+        <q:alias name="e2eId" expression="payload.e2eId" unique="true" onConflict="correlate"/>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>f1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="MIUser"/>
+    <!-- PAR-014: collection-driven parallel MI — one iteration per element of
+         payload.items, element bound as `item` (loopCounter implicit). The
+         scoped vars round-trip through the typed MiRecord codec across parks. -->
+    <bpmn:userTask id="MIUser" name="MI item review">
+      <bpmn:extensionElements>
+        <q:task candidateUsers="ann,alice,bob" candidateGroups="finance" priority="50"/>
+      </bpmn:extensionElements>
+      <bpmn:incoming>f1</bpmn:incoming><bpmn:outgoing>f2</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="false">
+        <bpmn:loopDataInputRef>payload.items</bpmn:loopDataInputRef>
+        <bpmn:inputDataItem name="item"/>
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:userTask>
+    <bpmn:sequenceFlow id="f2" sourceRef="MIUser" targetRef="End"/>
+    <bpmn:endEvent id="End"><bpmn:incoming>f2</bpmn:incoming></bpmn:endEvent>
+  </bpmn:process>
+</bpmn:definitions>

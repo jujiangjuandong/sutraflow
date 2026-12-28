@@ -1,0 +1,46 @@
+{
+  "scenario": "HT22",
+  "title": "audit DB outage -> durable spool recovery",
+  "run_id": "ht22-20261207-032256-99eea248",
+  "checks": [
+    {
+      "name": "ht22.dep_found",
+      "status": "PASS",
+      "detail": "dep-dd34f68cfabb5d3aeb0cc494"
+    },
+    {
+      "name": "ht22.task_parked",
+      "status": "PASS",
+      "detail": "13d7857a-0452-47e6-8d99-5113c05f25bc iid=0049b47f-e37f-42f7-8d66-71af2c68e813"
+    },
+    {
+      "name": "ht22.claim_commits_during_outage",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': '13d7857a-0452-47e6-8d99-5113c05f25bc', 'deployment': 'dep-dd34f68cfabb5d3aeb0cc494', 'tenantId': 'ht', 'instanceId': '0049b47f-e37f-42f7-8d66-71af2c68e813', 'processId': 'ht-probe', 'processVersion': '1.0.0', 'nodeId': 'Review', 'activityInstanceId': '0049b47f-e37f-42f7-8d66-71af2c68e813:2', 'name': 'Manager review', 'status': 'ASSIGNED', 'assignee': 'ann', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 75, 'dueDate': None, 'followUpDate': None, 'version': 2, 'createdAt': [2026, 341, 3, 22, 57, 93496000, 0, 0, 0], 'claimedAt': [2026, 341, 3, 22, 57, 972303000, 0, 0, 0], 'assignedAt': [2026, 341, 3, 22, 57, 972303000, 0, 0, 0], 'completedAt': None, 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "ht22.row_assigned",
+      "status": "PASS",
+      "detail": "['13d7857a-0452-47e6-8d99-5113c05f25bc', 'ASSIGNED', 'ann', '', '2', '0049b47f-e37f-42f7-8d66-71af2c68e813', '0049b47f-e37f-42f7-8d66-71af2c68e813:2', 'ht']"
+    },
+    {
+      "name": "ht22.claim_event_shipped_after_recovery",
+      "status": "FAIL",
+      "detail": "count=0"
+    },
+    {
+      "name": "ht22.created_event_present",
+      "status": "PASS",
+      "detail": "count=1"
+    },
+    {
+      "name": "ht22.complete_after_recovery",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    }
+  ],
+  "result": "FAIL",
+  "failed_checks": [
+    "ht22.claim_event_shipped_after_recovery"
+  ]
+}

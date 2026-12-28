@@ -45,20 +45,52 @@ pub async fn commit_step(pool: &MssqlPool, step: &StepWrite) -> Result<()> {
 /// prove atomicity by dropping the transaction before commit; production callers use
 /// [`commit_step`].
 pub async fn write_step_in(client: &mut MssqlClient, step: &StepWrite) -> Result<()> {
-    for node_id in &step.resolved_waits {
-        client
-            .execute(
-                "UPDATE waiting_event SET status = 'RESOLVED', resolved_at = SYSUTCDATETIME() \
-                 WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3 \
-                   AND status = 'WAITING'",
-                &[
-                    &step.deployment.as_str(),
-                    &step.instance_id,
-                    &node_id.as_str(),
-                ],
-            )
-            .await
-            .map_err(PersistenceError::mssql("step resolve wait"))?;
+    // Managed human tasks are PostgreSQL-only (the V1501 schema ships in the PG migration
+    // set); a step carrying task writes on another dialect fails closed rather than
+    // silently dropping them.
+    if !step.tasks.is_empty() {
+        return Err(PersistenceError::InvalidArgument(
+            "human_task writes require the PostgreSQL persistence backend".to_owned(),
+        ));
+    }
+
+    for wait_ref in &step.resolved_waits {
+        match &wait_ref.activity_instance_id {
+            None => {
+                client
+                    .execute(
+                        "UPDATE waiting_event SET status = 'RESOLVED', \
+                         resolved_at = SYSUTCDATETIME() \
+                         WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3 \
+                           AND status = 'WAITING'",
+                        &[
+                            &step.deployment.as_str(),
+                            &step.instance_id,
+                            &wait_ref.node_id.as_str(),
+                        ],
+                    )
+                    .await
+                    .map_err(PersistenceError::mssql("step resolve wait"))?;
+            }
+            Some(aii) => {
+                client
+                    .execute(
+                        "UPDATE waiting_event SET status = 'RESOLVED', \
+                         resolved_at = SYSUTCDATETIME() \
+                         WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3 \
+                           AND (activity_instance_id = @P4 OR activity_instance_id = '') \
+                           AND status = 'WAITING'",
+                        &[
+                            &step.deployment.as_str(),
+                            &step.instance_id,
+                            &wait_ref.node_id.as_str(),
+                            &aii.as_str(),
+                        ],
+                    )
+                    .await
+                    .map_err(PersistenceError::mssql("step resolve wait"))?;
+            }
+        }
     }
 
     // The channel-call retry WITHDRAWAL (see the reference step.rs): the backoff-parked
@@ -90,15 +122,25 @@ pub async fn write_step_in(client: &mut MssqlClient, step: &StepWrite) -> Result
     .await?;
 
     for wait in &step.waits {
-        // A node this same step resolved and re-parks is a NEW incarnation — reset its timer
-        // columns (see the reference step.rs for the full rationale).
-        if step.resolved_waits.iter().any(|n| n == &wait.node_id) {
+        // A node this same step resolved and re-parks under the SAME (node, activity) key is
+        // a NEW incarnation — reset its timer columns (see the reference step.rs for the
+        // full rationale; the V806 PK makes a re-park under a different activity id a
+        // different row entirely).
+        let wait_aii = wait.activity_instance_id.as_deref().unwrap_or("");
+        let fresh = step.resolved_waits.iter().any(|r| {
+            r.node_id == wait.node_id
+                && r.activity_instance_id
+                    .as_deref()
+                    .is_none_or(|aii| aii == wait_aii || wait_aii.is_empty())
+        });
+        if fresh {
             MssqlWaitStateStore::record_waiting_fresh_in(
                 client,
                 &step.deployment,
                 step.instance_id,
                 &wait.process_id,
                 &wait.node_id,
+                wait_aii,
                 wait.correlation_key.as_deref(),
             )
             .await?;
@@ -109,6 +151,7 @@ pub async fn write_step_in(client: &mut MssqlClient, step: &StepWrite) -> Result
                 step.instance_id,
                 &wait.process_id,
                 &wait.node_id,
+                wait_aii,
                 wait.correlation_key.as_deref(),
             )
             .await?;
@@ -170,6 +213,7 @@ pub async fn write_step_with_timers_in(
             step.instance_id,
             &timer.process_id,
             &timer.node_id,
+            timer.activity_instance_id.as_deref().unwrap_or(""),
             timer.due_at,
         )
         .await?;

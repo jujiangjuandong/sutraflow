@@ -31,6 +31,10 @@ pub struct WaitingEvent {
     pub process_id: String,
     /// The wait node the token is parked at.
     pub node_id: String,
+    /// The activation the row's wait parked under (`''` unscoped / pre-V806 rows) — several
+    /// rows can share `node_id` when a multi-instance inner activity parks concurrent
+    /// iterations (SF04).
+    pub activity_instance_id: String,
     /// Reserved (written NULL today).
     pub correlation_key: Option<String>,
     /// `WAITING` or `RESOLVED`.
@@ -90,9 +94,10 @@ pub struct PgWaitStateStore {
 }
 
 const SQL_RECORD: &str = "INSERT INTO waiting_event \
-     (deployment_id, instance_id, node_id, process_id, correlation_key, status, created_at) \
-     VALUES ($1, $2, $3, $4, $5, 'WAITING', CURRENT_TIMESTAMP) \
-     ON CONFLICT (deployment_id, instance_id, node_id) DO UPDATE \
+     (deployment_id, instance_id, node_id, activity_instance_id, process_id, correlation_key, \
+      status, created_at) \
+     VALUES ($1, $2, $3, $4, $5, $6, 'WAITING', CURRENT_TIMESTAMP) \
+     ON CONFLICT (deployment_id, instance_id, node_id, activity_instance_id) DO UPDATE \
      SET process_id = EXCLUDED.process_id, correlation_key = EXCLUDED.correlation_key, \
          status = 'WAITING', resolved_at = NULL";
 
@@ -105,11 +110,21 @@ const SQL_RECORD: &str = "INSERT INTO waiting_event \
 /// an already-elapsed due-at on a message wait — claimed forever by the poller as a phantom
 /// fire.
 const SQL_RECORD_FRESH: &str = "INSERT INTO waiting_event \
-     (deployment_id, instance_id, node_id, process_id, correlation_key, status, created_at) \
-     VALUES ($1, $2, $3, $4, $5, 'WAITING', CURRENT_TIMESTAMP) \
-     ON CONFLICT (deployment_id, instance_id, node_id) DO UPDATE \
+     (deployment_id, instance_id, node_id, activity_instance_id, process_id, correlation_key, \
+      status, created_at) \
+     VALUES ($1, $2, $3, $4, $5, $6, 'WAITING', CURRENT_TIMESTAMP) \
+     ON CONFLICT (deployment_id, instance_id, node_id, activity_instance_id) DO UPDATE \
      SET process_id = EXCLUDED.process_id, correlation_key = EXCLUDED.correlation_key, \
          status = 'WAITING', resolved_at = NULL, kind = 'MESSAGE', timer_due_at = NULL";
+
+/// V806 upgrade reconciliation: a wait row written before `activity_instance_id` existed
+/// sits on the '' sentinel. When a step records the same logical wait under its real
+/// activity id, the '' row is the SAME park seen through the old key — delete it (WAITING
+/// rows only; a RESOLVED '' row is spent history) so the frontier never shows one wait
+/// twice. Runs inside the step's transaction, before the upsert.
+const SQL_CLEAR_UNSCOPED: &str = "DELETE FROM waiting_event \
+     WHERE deployment_id = $1 AND instance_id = $2 AND node_id = $3 \
+       AND activity_instance_id = '' AND status = 'WAITING'";
 
 const SQL_RESOLVE_NODE: &str = "UPDATE waiting_event \
      SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP \
@@ -150,18 +165,24 @@ impl PgWaitStateStore {
     }
 
     /// UPSERT on a caller-supplied connection (the transactional-step building block).
+    /// `activity_instance_id` is the parked activation (`''` for an unscoped/legacy wait);
+    /// a non-empty id first clears the wait's pre-V806 `''` row (see [`SQL_CLEAR_UNSCOPED`]).
     pub async fn record_waiting_in(
         conn: &mut PgConnection,
         deployment: &DeploymentId,
         instance_id: Uuid,
         process_id: &str,
         node_id: &str,
+        activity_instance_id: &str,
         correlation_key: Option<&str>,
     ) -> Result<()> {
+        Self::clear_unscoped_in(conn, deployment, instance_id, node_id, activity_instance_id)
+            .await?;
         sqlx::query(SQL_RECORD)
             .bind(deployment.as_str())
             .bind(instance_id)
             .bind(node_id)
+            .bind(activity_instance_id)
             .bind(process_id)
             .bind(correlation_key)
             .execute(conn)
@@ -179,12 +200,16 @@ impl PgWaitStateStore {
         instance_id: Uuid,
         process_id: &str,
         node_id: &str,
+        activity_instance_id: &str,
         correlation_key: Option<&str>,
     ) -> Result<()> {
+        Self::clear_unscoped_in(conn, deployment, instance_id, node_id, activity_instance_id)
+            .await?;
         sqlx::query(SQL_RECORD_FRESH)
             .bind(deployment.as_str())
             .bind(instance_id)
             .bind(node_id)
+            .bind(activity_instance_id)
             .bind(process_id)
             .bind(correlation_key)
             .execute(conn)
@@ -193,22 +218,51 @@ impl PgWaitStateStore {
         Ok(())
     }
 
+    /// The V806 ''-row reconciliation, run ahead of every aii-scoped upsert.
+    async fn clear_unscoped_in(
+        conn: &mut PgConnection,
+        deployment: &DeploymentId,
+        instance_id: Uuid,
+        node_id: &str,
+        activity_instance_id: &str,
+    ) -> Result<()> {
+        if activity_instance_id.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(SQL_CLEAR_UNSCOPED)
+            .bind(deployment.as_str())
+            .bind(instance_id)
+            .bind(node_id)
+            .execute(conn)
+            .await
+            .map_err(PersistenceError::db("waiting_event clearUnscoped"))?;
+        Ok(())
+    }
+
     // ---- timer wait rows (the V803 addendum) ------------------------
 
     /// UPSERT a TIMER wait row due at `due_at` on a caller-supplied connection (the
     /// park-step building block). Re-recording resets it to WAITING with the new due-at.
+    /// `activity_instance_id` must match the wait node's `sutra.waitAct` binding so the
+    /// TIMER upsert lands on the SAME primary-key row the MESSAGE record wrote (an
+    /// intermediate timer catch is both a wait node and a timer row); `''` for timer rows
+    /// that own no token wait (boundary events, `<q:timeout>` synthetics).
     pub async fn record_timer_waiting_in(
         conn: &mut PgConnection,
         deployment: &DeploymentId,
         instance_id: Uuid,
         process_id: &str,
         node_id: &str,
+        activity_instance_id: &str,
         due_at: OffsetDateTime,
     ) -> Result<()> {
+        Self::clear_unscoped_in(conn, deployment, instance_id, node_id, activity_instance_id)
+            .await?;
         sqlx::query(SQL_RECORD_TIMER)
             .bind(deployment.as_str())
             .bind(instance_id)
             .bind(node_id)
+            .bind(activity_instance_id)
             .bind(process_id)
             .bind(due_at)
             .execute(conn)
@@ -265,6 +319,7 @@ impl PgWaitStateStore {
                     instance_id: row.try_get("instance_id").map_err(e)?,
                     process_id: row.try_get("process_id").map_err(e)?,
                     node_id: row.try_get("node_id").map_err(e)?,
+                    activity_instance_id: row.try_get("activity_instance_id").map_err(e)?,
                     due_at: row.try_get("timer_due_at").map_err(e)?,
                 })
             })
@@ -304,6 +359,7 @@ impl PgWaitStateStore {
             .map(|row| {
                 Ok(InstanceWait {
                     node_id: row.try_get("node_id").map_err(e)?,
+                    activity_instance_id: row.try_get("activity_instance_id").map_err(e)?,
                     process_id: row.try_get("process_id").map_err(e)?,
                     kind: row.try_get("kind").map_err(e)?,
                     status: row.try_get("status").map_err(e)?,
@@ -345,6 +401,9 @@ pub struct DueTimer {
     pub process_id: String,
     /// The waiting timer node (timer catch event / timer boundary / `#timeout` synthetic).
     pub node_id: String,
+    /// The activation the row's wait parked under (`''` for rows owning no token wait) —
+    /// carried so the resume resolves THIS row, not a sibling iteration's at the same node.
+    pub activity_instance_id: String,
     pub due_at: OffsetDateTime,
 }
 
@@ -354,6 +413,9 @@ pub struct DueTimer {
 pub struct InstanceWait {
     /// The node the token is (or was) parked at.
     pub node_id: String,
+    /// The activation the row's wait parked under (`''` unscoped) — the V806 discriminator
+    /// that lets a multi-instance node hold several WAITING rows at once.
+    pub activity_instance_id: String,
     /// Archive-local process id.
     pub process_id: String,
     /// [`KIND_MESSAGE`] or [`KIND_TIMER`] — which resume path owns this park.
@@ -372,18 +434,19 @@ pub struct InstanceWait {
 }
 
 const SQL_LIST_FOR_INSTANCE: &str =
-    "SELECT node_id, process_id, kind, status, timer_due_at, resolved_at FROM waiting_event \
-     WHERE deployment_id = $1 AND instance_id = $2 ORDER BY node_id";
+    "SELECT node_id, activity_instance_id, process_id, kind, status, timer_due_at, resolved_at \
+     FROM waiting_event WHERE deployment_id = $1 AND instance_id = $2 ORDER BY node_id";
 
 const SQL_RECORD_TIMER: &str = "INSERT INTO waiting_event \
-     (deployment_id, instance_id, node_id, process_id, correlation_key, status, created_at, \
-      kind, timer_due_at) \
-     VALUES ($1, $2, $3, $4, NULL, 'WAITING', CURRENT_TIMESTAMP, 'TIMER', $5) \
-     ON CONFLICT (deployment_id, instance_id, node_id) DO UPDATE \
+     (deployment_id, instance_id, node_id, activity_instance_id, process_id, correlation_key, \
+      status, created_at, kind, timer_due_at) \
+     VALUES ($1, $2, $3, $4, $5, NULL, 'WAITING', CURRENT_TIMESTAMP, 'TIMER', $6) \
+     ON CONFLICT (deployment_id, instance_id, node_id, activity_instance_id) DO UPDATE \
      SET process_id = EXCLUDED.process_id, status = 'WAITING', resolved_at = NULL, \
          kind = 'TIMER', timer_due_at = EXCLUDED.timer_due_at";
 
-const SQL_CLAIM_DUE_TIMERS: &str = "SELECT instance_id, process_id, node_id, timer_due_at \
+const SQL_CLAIM_DUE_TIMERS: &str = "SELECT instance_id, process_id, node_id, \
+     activity_instance_id, timer_due_at \
      FROM waiting_event \
      WHERE deployment_id = $1 AND kind = 'TIMER' AND status = 'WAITING' \
        AND timer_due_at <= $2 \
@@ -411,6 +474,7 @@ impl WaitStateStore for PgWaitStateStore {
             instance_id,
             process_id,
             node_id,
+            "",
             correlation_key,
         )
         .await?;
@@ -460,8 +524,8 @@ impl WaitStateStore for PgWaitStateStore {
     ) -> Result<Vec<WaitingEvent>> {
         let status = filter.status.as_deref().unwrap_or(STATUS_WAITING);
         let mut qb: QueryBuilder<sqlx::Postgres> = QueryBuilder::new(
-            "SELECT instance_id, process_id, node_id, correlation_key, status, created_at, \
-             resolved_at FROM waiting_event WHERE deployment_id = ",
+            "SELECT instance_id, process_id, node_id, activity_instance_id, correlation_key, \
+             status, created_at, resolved_at FROM waiting_event WHERE deployment_id = ",
         );
         qb.push_bind(deployment.as_str());
         qb.push(" AND status = ");
@@ -501,6 +565,7 @@ impl WaitStateStore for PgWaitStateStore {
                     instance_id: row.try_get("instance_id").map_err(e)?,
                     process_id: row.try_get("process_id").map_err(e)?,
                     node_id: row.try_get("node_id").map_err(e)?,
+                    activity_instance_id: row.try_get("activity_instance_id").map_err(e)?,
                     correlation_key: row.try_get("correlation_key").map_err(e)?,
                     status: row.try_get("status").map_err(e)?,
                     created_at: row.try_get("created_at").map_err(e)?,

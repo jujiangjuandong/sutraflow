@@ -180,7 +180,7 @@ impl PgTimerScheduleStore {
                 3 + i * 2
             ));
         }
-        let mut prune = sqlx::query(&keep).bind(deployment.as_str());
+        let mut prune = sqlx::query(sqlx::AssertSqlSafe(keep)).bind(deployment.as_str());
         for s in schedules {
             prune = prune.bind(&s.process_id).bind(&s.node_id);
         }

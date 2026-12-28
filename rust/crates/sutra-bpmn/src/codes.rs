@@ -80,6 +80,27 @@ pub const CONFIG_BPMN_TIMER_START_SOURCE_CONFLICT: &str =
     "SUTRA.CONFIG.BPMN.TIMER_START_SOURCE_CONFLICT";
 pub const CONFIG_BPMN_VARIABLE_SOURCE_UNKNOWN: &str = "SUTRA.CONFIG.BPMN.VARIABLE_SOURCE_UNKNOWN";
 
+// ---- <q:task> (managed human task, SF03-A) -----------------------------------------------------
+// The fail-closed load errors of the managed-task binding — same CONFIG.BPMN.* class as the
+// retry policy: a well-formed document making an unexecutable or unsafe declaration.
+
+/// A `<userTask>` declares BOTH `<q:task>` (managed task — the task API is the only
+/// completion path) AND `<q:source>` channels (channel-driven wait — an inbound message is
+/// the completion path). Two completion paths would let a message bypass the task
+/// permission gates, so the model is refused at load.
+pub const CONFIG_BPMN_TASK_SOURCE_CONFLICT: &str = "SUTRA.CONFIG.BPMN.TASK.SOURCE_CONFLICT";
+/// A `<q:task>` binding that names no way to ever claim the task: no `@assignee`, no
+/// `@candidateUsers` and no `@candidateGroups`. Such a task parks the instance forever with
+/// nobody able to act on it — refused at load rather than discovered as a stuck instance.
+pub const CONFIG_BPMN_TASK_NO_CANDIDATES: &str = "SUTRA.CONFIG.BPMN.TASK.NO_CANDIDATES";
+/// `<q:task>` appears more than once on one `<userTask>` (ambiguous binding), or inside a
+/// container whose inline runner cannot create the durable task row (embedded/transaction/
+/// ad-hoc/event sub-process, multi-instance, call activity).
+pub const CONFIG_BPMN_TASK_NOT_APPLICABLE: &str = "SUTRA.CONFIG.BPMN.TASK.NOT_APPLICABLE";
+/// A `<q:task>` attribute is malformed: `@priority` not an integer in 0–100, or a date
+/// attribute that is neither an RFC 3339 literal nor a `${…}` FEEL expression.
+pub const CONFIG_BPMN_TASK_INVALID: &str = "SUTRA.CONFIG.BPMN.TASK.INVALID";
+
 // ---- <q:retry> (per-task retry policy) -------------------------------------------------------
 // The three fail-closed load errors of the retry policy. They are CONFIG.BPMN.* rather than
 // PARSE.* because each one is a well-formed document making an unexecutable declaration — the

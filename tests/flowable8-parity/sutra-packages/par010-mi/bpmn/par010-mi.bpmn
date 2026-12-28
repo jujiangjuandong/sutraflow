@@ -3,7 +3,7 @@
                   xmlns:q="urn:sutra:q:1.0"
                   id="Definitions_par010" targetNamespace="urn:sutra:parity:par010:1.0.0">
   <bpmn:process id="par010-mi" name="PAR-010 parallel+sequential MI" isExecutable="true">
-    <bpmn:extensionElements><q:audit/></bpmn:extensionElements>
+    <bpmn:extensionElements><q:audit events="all"/></bpmn:extensionElements>
     <bpmn:startEvent id="Start">
       <bpmn:extensionElements>
         <q:source channel="par10-start"/>

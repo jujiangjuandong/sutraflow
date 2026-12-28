@@ -12,7 +12,7 @@ use sutra_channels::{
     AliasRecord, ChannelBinding, ChannelEngine, CodecRegistry, Diagnostic, DispatchOutcome,
     DrainingSink, InboundChain, InboundMessage, InstanceBridge, InstanceClaimOutcome, Namespace,
     OutboxEmission, SuspendedInstance, TimerWaitRecord, UncorrelatedRoute, ValidatorRegistry,
-    WAIT_PENDING_ATTR,
+    WaitKey, WAIT_PENDING_ATTR,
 };
 use sutra_executor::{DeploymentId, TaskRegistry, TokenExecutor};
 use sutra_feel::FeelValue;
@@ -155,7 +155,7 @@ impl InstanceBridge for Bridge {
         _deployment: &DeploymentId,
         _instance_id: &str,
         _snapshot: &SuspendedInstance,
-        _satisfied_wait_nodes: &[String],
+        _satisfied_wait_nodes: &[WaitKey],
         _aliases: &[AliasRecord],
         _timer_waits: &[TimerWaitRecord],
         _emissions: &[OutboxEmission],

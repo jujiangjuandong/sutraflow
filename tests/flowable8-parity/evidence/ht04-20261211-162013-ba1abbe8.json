@@ -1,0 +1,39 @@
+{
+  "scenario": "HT04",
+  "title": "concurrent claim single winner",
+  "run_id": "ht04-20261211-162013-ba1abbe8",
+  "checks": [
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht04",
+      "status": "PASS",
+      "detail": "ht04-20261211162013-aa847d5c"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=22b519bc-12ba-46f7-a9d1-114ad2928cea"
+    },
+    {
+      "name": "ht04.one_winner",
+      "status": "PASS",
+      "detail": "{'bob': 200, 'ann': 409}"
+    },
+    {
+      "name": "ht04.single_assignee",
+      "status": "PASS",
+      "detail": "{'bob': 200, 'ann': 409} row=['de57b07f-26df-45a5-817d-5c3d0e2611da', 'ASSIGNED', 'bob', '', '2', '22b519bc-12ba-46f7-a9d1-114ad2928cea', '22b519bc-12ba-46f7-a9d1-114ad2928cea:2', 'ht']"
+    },
+    {
+      "name": "ht04.cleanup_complete",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

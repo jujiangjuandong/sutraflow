@@ -1,0 +1,54 @@
+{
+  "scenario": "HT01",
+  "title": "task created on start",
+  "run_id": "ht01-20261206-083418-5c78b7fc",
+  "checks": [
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht01",
+      "status": "PASS",
+      "detail": "ht01-20261206083418-c7839311"
+    },
+    {
+      "name": "ht01.row_exists",
+      "status": "PASS",
+      "detail": "['8537c325-127b-4a30-bbfe-e80c07eab4d5', 'OPEN', '', '', '1', 'e4808aa8-0f0b-4d77-aec3-295fa5e81c2f', 'e4808aa8-0f0b-4d77-aec3-295fa5e81c2f:2', 'ht']"
+    },
+    {
+      "name": "ht01.status_open",
+      "status": "PASS",
+      "detail": "OPEN"
+    },
+    {
+      "name": "ht01.unassigned",
+      "status": "PASS",
+      "detail": "assignee= owner="
+    },
+    {
+      "name": "ht01.activity_instance_id",
+      "status": "PASS",
+      "detail": "e4808aa8-0f0b-4d77-aec3-295fa5e81c2f:2"
+    },
+    {
+      "name": "ht01.tenant",
+      "status": "PASS",
+      "detail": "ht"
+    },
+    {
+      "name": "ht01.api_lists_task",
+      "status": "PASS",
+      "detail": "1 tasks"
+    },
+    {
+      "name": "ht01.task_created_audit",
+      "status": "PASS",
+      "detail": "1 events"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

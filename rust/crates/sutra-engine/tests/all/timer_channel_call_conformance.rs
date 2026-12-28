@@ -102,7 +102,7 @@ async fn fresh_db() -> (PgPool, String) {
         std::process::id(),
         DB_SEQ.fetch_add(1, Ordering::Relaxed)
     );
-    sqlx::query(&format!("CREATE DATABASE {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
         .execute(&admin)
         .await
         .expect("create db");
@@ -346,7 +346,10 @@ async fn post(addr: SocketAddr, path: &str, content_type: &str, body: Vec<u8>) -
 // ---- DB probes -------------------------------------------------------------------------
 
 async fn count(pool: &PgPool, sql: &str) -> i64 {
-    sqlx::query_scalar(sql).fetch_one(pool).await.expect(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await
+        .expect(sql)
 }
 
 /// LIVE instances: `terminal_at IS NULL`.

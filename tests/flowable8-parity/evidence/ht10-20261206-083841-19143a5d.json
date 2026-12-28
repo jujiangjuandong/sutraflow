@@ -1,0 +1,28 @@
+{
+  "scenario": "HT10",
+  "title": "task-local variables",
+  "run_id": "ht10-20261206-083841-19143a5d",
+  "checks": [
+    {
+      "name": "post_ht-par",
+      "status": "FAIL",
+      "detail": "HTTP 404"
+    },
+    {
+      "name": "instance_ht10",
+      "status": "FAIL",
+      "detail": "ht10-20261206083841-e3d3432c"
+    },
+    {
+      "name": "ht10.two_tasks",
+      "status": "FAIL",
+      "detail": "0"
+    }
+  ],
+  "result": "FAIL",
+  "failed_checks": [
+    "post_ht-par",
+    "instance_ht10",
+    "ht10.two_tasks"
+  ]
+}

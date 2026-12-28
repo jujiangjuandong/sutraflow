@@ -1,0 +1,10 @@
+channels:
+  - name: htt-start
+    transport: http
+    bind: "POST /channels/htt-start"
+    codec: json
+    auth:
+      scheme: apikey
+      apikey:
+        value: parity-probe-key
+        header: X-Api-Key

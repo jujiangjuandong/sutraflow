@@ -1,0 +1,8 @@
+{
+  "scenario": "PAR-011",
+  "title": "parallel MI userTask (SF04-B supported)",
+  "run_id": "par-011-20261211-161648-f9d22258",
+  "checks": [],
+  "result": "PASS",
+  "failed_checks": []
+}

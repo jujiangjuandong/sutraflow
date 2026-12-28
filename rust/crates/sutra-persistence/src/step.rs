@@ -21,8 +21,8 @@ use uuid::Uuid;
 
 use crate::scope::{begin_deployment_tx, set_deployment_guc};
 use crate::stores::{
-    AuditEventRow, OutboxEntry, PgAliasStore, PgAuditEventStore, PgInstanceStore, PgOutboxStore,
-    PgSubjectIndexStore, PgWaitStateStore, STATUS_WAITING,
+    AuditEventRow, OutboxEntry, PgAliasStore, PgAuditEventStore, PgHumanTaskStore, PgInstanceStore,
+    PgOutboxStore, PgSubjectIndexStore, PgWaitStateStore, STATUS_WAITING,
 };
 use crate::{DeploymentId, PersistenceError, Result};
 
@@ -31,10 +31,48 @@ use crate::{DeploymentId, PersistenceError, Result};
 pub struct StepWait {
     /// The wait node the token parks at.
     pub node_id: String,
+    /// The `activity_instance_id` the wait parked under (V806) — `None` writes the ''
+    /// unscoped sentinel, matching a snapshot with no `sutra.waitAct` binding. A
+    /// multi-instance inner activity produces one `StepWait` per parked iteration at the
+    /// same `node_id`, distinguished by this field.
+    pub activity_instance_id: Option<String>,
     /// Archive-local process id (denormalised for the admin listing).
     pub process_id: String,
     /// Reserved-but-nullable correlation key.
     pub correlation_key: Option<String>,
+}
+
+/// One wait a step satisfied — the (node, optional activity) pair a resume consumed.
+///
+/// `activity_instance_id: None` resolves EVERY wait row of the node (the pre-SF04 semantic —
+/// channel relays, timer fires, and terminal sweeps all resolve node-level). `Some` resolves
+/// only that activation's row (plus the '' unscoped row, which can only ever be the same
+/// logical wait seen through the pre-V806 key) — what a managed-task completion of ONE
+/// multi-instance iteration needs, so sibling iterations keep their WAITING rows (SF04).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitRef {
+    /// The wait node.
+    pub node_id: String,
+    /// The parked activation to resolve; `None` = every row of the node.
+    pub activity_instance_id: Option<String>,
+}
+
+impl WaitRef {
+    /// A node-level resolve — every wait row of `node_id`.
+    pub fn node(node_id: impl Into<String>) -> Self {
+        Self {
+            node_id: node_id.into(),
+            activity_instance_id: None,
+        }
+    }
+
+    /// An activity-scoped resolve — only `node_id`'s row parked under `aii`.
+    pub fn activity(node_id: impl Into<String>, activity_instance_id: impl Into<String>) -> Self {
+        Self {
+            node_id: node_id.into(),
+            activity_instance_id: Some(activity_instance_id.into()),
+        }
+    }
 }
 
 /// One alias row to record at the quiescent point (instance-start aliases).
@@ -60,6 +98,38 @@ pub struct StepSubject {
     pub blind_value: String,
 }
 
+/// One managed human-task write a step commits atomically with the snapshot (SF03-A,
+/// `docs/SF03-HUMAN-TASK-ADR.md`). The task row is the authoritative task state; these writes
+/// make "task created ⇔ activity parked" and "task completed ⇔ flow resumed" single-commit
+/// facts — a crash can never leave one side without the other (HT13/HT14).
+#[derive(Debug, Clone)]
+pub enum StepTaskWrite {
+    /// Park-step task creation: insert the `human_task` row for a managed `userTask` the
+    /// instance just parked at. The `(instance, activity_instance_id)` unique index makes a
+    /// replayed park fail closed rather than double-create.
+    Create(crate::stores::NewHumanTask),
+    /// Task-completion resume: flip THIS task to COMPLETED inside the resume commit. The
+    /// guarded transition runs under `FOR UPDATE`; `expected_version` is the API caller's
+    /// optimistic-concurrency token (`None` for internal callers). A `None` result — task
+    /// gone, terminal, or version moved — fails the whole step, so a repeated complete can
+    /// never re-drive the token (HT07).
+    Complete {
+        task_id: Uuid,
+        expected_version: Option<i32>,
+        actor: Option<String>,
+    },
+    /// Cancel every still-open task of the instance — the terminal commit's sweep (HT15).
+    CancelInstance { reason: String },
+    /// Cancel the open task parked at `node_id` because its wait was resolved by a non-task
+    /// cause (interrupting timer boundary, migration). `activity_instance_id` fences the
+    /// sweep to the current activation when known (HT18).
+    CancelNode {
+        node_id: String,
+        activity_instance_id: Option<String>,
+        reason: String,
+    },
+}
+
 /// Everything one logical step persists atomically at its quiescent point.
 #[derive(Debug, Clone)]
 pub struct StepWrite {
@@ -71,8 +141,9 @@ pub struct StepWrite {
     pub snapshot: Vec<u8>,
     /// Wait frontier reached by this step (empty when the step ran to a terminal point).
     pub waits: Vec<StepWait>,
-    /// Wait nodes this step satisfied (resolved on the way through, e.g. a relay resume).
-    pub resolved_waits: Vec<String>,
+    /// Waits this step satisfied (resolved on the way through, e.g. a relay resume).
+    /// Node-level or activity-scoped — see [`WaitRef`].
+    pub resolved_waits: Vec<WaitRef>,
     /// Aliases recorded by this step.
     pub aliases: Vec<StepAlias>,
     /// GDPR blind-index rows for this step's `@subjectKey` variables, written atomically with
@@ -97,6 +168,20 @@ pub struct StepWrite {
     /// whose record another delivery committed first rolls the step back
     /// ([`PersistenceError::InboxDuplicate`]).
     pub inbox_seen: Vec<(String, String)>,
+    /// Managed human-task writes this step commits atomically (SF03-A). Empty for every step
+    /// outside the managed-task feature — the pre-SF03 behaviour.
+    pub tasks: Vec<StepTaskWrite>,
+}
+
+/// What a step's managed-task writes actually did — returned so the caller can project
+/// the audit journal (SF03-E `TASK_*` events) from COMMITTED transitions only.
+#[derive(Debug, Default)]
+pub struct StepTaskOutcome {
+    /// `human_task` row ids this step created (park-step `Create` writes), in write order.
+    pub created: Vec<Uuid>,
+    /// Guarded transitions this step applied: the task-complete `Complete` write and every
+    /// cancel-sweep row. Each carries its post-write row and pre-write status.
+    pub transitions: Vec<crate::stores::TaskTransition>,
 }
 
 /// Commits one logical step in a single deployment-scoped transaction — or nothing.
@@ -105,7 +190,7 @@ pub struct StepWrite {
 /// alias rows → outbox enqueues. Any failure (including a unique-live alias collision,
 /// surfaced as [`PersistenceError::AliasCollision`]) rolls the whole transaction back: zero
 /// rows land in ANY table.
-pub async fn commit_step(pool: &sqlx::PgPool, step: &StepWrite) -> Result<()> {
+pub async fn commit_step(pool: &sqlx::PgPool, step: &StepWrite) -> Result<StepTaskOutcome> {
     for entry in &step.outbox {
         if entry.deployment != step.deployment || entry.instance_id != step.instance_id {
             return Err(PersistenceError::InvalidArgument(format!(
@@ -115,16 +200,20 @@ pub async fn commit_step(pool: &sqlx::PgPool, step: &StepWrite) -> Result<()> {
         }
     }
     let mut tx = begin_deployment_tx(pool, &step.deployment).await?;
-    write_step_in(&mut tx, step).await?;
+    let outcome = write_step_in(&mut tx, step).await?;
     tx.commit()
         .await
-        .map_err(PersistenceError::db("step commit"))
+        .map_err(PersistenceError::db("step commit"))?;
+    Ok(outcome)
 }
 
 /// The step's writes on an already-open (deployment-scoped) transaction. Exposed so tests
 /// can prove atomicity by dropping the transaction before commit; production callers use
 /// [`commit_step`].
-pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> Result<()> {
+pub async fn write_step_in(
+    conn: &mut sqlx::PgConnection,
+    step: &StepWrite,
+) -> Result<StepTaskOutcome> {
     record_inbox_seen_in(
         conn,
         &step.deployment,
@@ -132,17 +221,41 @@ pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> R
         Some(step.instance_id),
     )
     .await?;
-    for node_id in &step.resolved_waits {
-        sqlx::query(
-            "UPDATE waiting_event SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP \
-             WHERE deployment_id = $1 AND instance_id = $2 AND node_id = $3 AND status = 'WAITING'",
-        )
-        .bind(step.deployment.as_str())
-        .bind(step.instance_id)
-        .bind(node_id)
-        .execute(&mut *conn)
-        .await
-        .map_err(PersistenceError::db("step resolve wait"))?;
+    for wait_ref in &step.resolved_waits {
+        match &wait_ref.activity_instance_id {
+            // Node-level: every row of the node — all multi-instance iterations and the
+            // '' unscoped row alike (the pre-V806 semantic every non-task resolver keeps).
+            None => {
+                sqlx::query(
+                    "UPDATE waiting_event SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP \
+                     WHERE deployment_id = $1 AND instance_id = $2 AND node_id = $3 \
+                       AND status = 'WAITING'",
+                )
+                .bind(step.deployment.as_str())
+                .bind(step.instance_id)
+                .bind(&wait_ref.node_id)
+                .execute(&mut *conn)
+                .await
+                .map_err(PersistenceError::db("step resolve wait"))?;
+            }
+            // Activity-scoped: this activation's row plus the '' unscoped row (the same
+            // logical wait under the pre-V806 key). Sibling iterations' rows stay WAITING.
+            Some(aii) => {
+                sqlx::query(
+                    "UPDATE waiting_event SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP \
+                     WHERE deployment_id = $1 AND instance_id = $2 AND node_id = $3 \
+                       AND (activity_instance_id = $4 OR activity_instance_id = '') \
+                       AND status = 'WAITING'",
+                )
+                .bind(step.deployment.as_str())
+                .bind(step.instance_id)
+                .bind(&wait_ref.node_id)
+                .bind(aii)
+                .execute(&mut *conn)
+                .await
+                .map_err(PersistenceError::db("step resolve wait"))?;
+            }
+        }
     }
 
     // The channel-call retry WITHDRAWAL: a backoff-parked node's dead attempt loses its
@@ -165,12 +278,23 @@ pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> R
     .await?;
 
     for wait in &step.waits {
-        // A node this same step RESOLVED and re-parks is a NEW incarnation of the wait (the
-        // channel-call `<q:retry>` re-drive resolving its backoff TIMER row into a fresh
-        // response MESSAGE wait): reset the timer columns, or the dead backoff's
-        // already-elapsed due-at would ride the new row as a phantom fire. Every other wait
-        // keeps the plain upsert, which deliberately preserves a pending timer's due-at.
-        let fresh = step.resolved_waits.iter().any(|n| n == &wait.node_id);
+        // A node this same step RESOLVED and re-parks under the SAME (node, activity) key is
+        // a NEW incarnation of the wait (the channel-call `<q:retry>` re-drive resolving its
+        // backoff TIMER row into a fresh response MESSAGE wait): reset the timer columns, or
+        // the dead backoff's already-elapsed due-at would ride the new row as a phantom
+        // fire. The V806 PK makes a re-park under a DIFFERENT activity id a different row
+        // entirely, so only an exact (node, aii) match — or a node-level resolve covering
+        // the '' row — counts as fresh. Every other wait keeps the plain upsert, which
+        // deliberately preserves a pending timer's due-at.
+        let wait_aii = wait.activity_instance_id.as_deref().unwrap_or("");
+        let fresh = step.resolved_waits.iter().any(|r| {
+            r.node_id == wait.node_id
+                && r.activity_instance_id.as_deref().is_none_or(|aii| {
+                    // The scoped resolve also retires the '' row, so an unscoped re-park
+                    // of the same node is a fresh incarnation of THAT row too.
+                    aii == wait_aii || wait_aii.is_empty()
+                })
+        });
         if fresh {
             PgWaitStateStore::record_waiting_fresh_in(
                 conn,
@@ -178,6 +302,7 @@ pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> R
                 step.instance_id,
                 &wait.process_id,
                 &wait.node_id,
+                wait_aii,
                 wait.correlation_key.as_deref(),
             )
             .await?;
@@ -188,6 +313,7 @@ pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> R
                 step.instance_id,
                 &wait.process_id,
                 &wait.node_id,
+                wait_aii,
                 wait.correlation_key.as_deref(),
             )
             .await?;
@@ -227,10 +353,81 @@ pub async fn write_step_in(conn: &mut sqlx::PgConnection, step: &StepWrite) -> R
         .await?;
     }
 
+    // Managed human-task writes (SF03-A): creations, the completion that rides a resume, and
+    // the cancel sweeps — all inside THIS transaction, so task state and flow state commit or
+    // roll back together. A `Complete` whose guard matches nothing fails the step: the token
+    // must not advance on a task that did not actually complete (HT07/HT14). The applied
+    // transitions are collected into the outcome so the caller can project TASK_* audit
+    // events from committed state only (SF03-E).
+    let mut task_outcome = StepTaskOutcome::default();
+    for task_write in &step.tasks {
+        match task_write {
+            StepTaskWrite::Create(new_task) => {
+                task_outcome
+                    .created
+                    .push(PgHumanTaskStore::create_in(conn, &step.deployment, new_task).await?);
+            }
+            StepTaskWrite::Complete {
+                task_id,
+                expected_version,
+                actor,
+            } => {
+                let moved = PgHumanTaskStore::transition_in(
+                    conn,
+                    &step.deployment,
+                    *task_id,
+                    *expected_version,
+                    &crate::stores::TaskOp::Complete {
+                        actor: actor.clone(),
+                    },
+                )
+                .await?;
+                match moved {
+                    Some(t) => task_outcome.transitions.push(t),
+                    None => {
+                        return Err(PersistenceError::InvalidArgument(format!(
+                            "human_task {task_id} cannot complete inside step for instance {} \
+                             (missing, terminal, or version conflict)",
+                            step.instance_id
+                        )));
+                    }
+                }
+            }
+            StepTaskWrite::CancelInstance { reason } => {
+                task_outcome.transitions.extend(
+                    PgHumanTaskStore::cancel_open_for_instance_in(
+                        conn,
+                        &step.deployment,
+                        step.instance_id,
+                        reason,
+                    )
+                    .await?,
+                );
+            }
+            StepTaskWrite::CancelNode {
+                node_id,
+                activity_instance_id,
+                reason,
+            } => {
+                task_outcome.transitions.extend(
+                    PgHumanTaskStore::cancel_open_for_node_in(
+                        conn,
+                        &step.deployment,
+                        step.instance_id,
+                        node_id,
+                        activity_instance_id.as_deref(),
+                        reason,
+                    )
+                    .await?,
+                );
+            }
+        }
+    }
+
     for entry in &step.outbox {
         PgOutboxStore::enqueue_in(conn, entry).await?;
     }
-    Ok(())
+    Ok(task_outcome)
 }
 
 /// Write inbox dedup records on an open transaction; the first that another delivery already
@@ -272,6 +469,11 @@ pub async fn record_inbox_seen_in(
 pub struct StepTimerWait {
     /// The timer node (timer catch event / timer boundary / `#timeout` synthetic).
     pub node_id: String,
+    /// The `activity_instance_id` the wait parked under — must equal the node's
+    /// `sutra.waitAct` binding so the TIMER upsert lands on the SAME primary-key row the
+    /// MESSAGE record wrote (an intermediate timer catch is both). `None` writes the ''
+    /// unscoped sentinel (boundary events and `<q:timeout>` synthetics own no token wait).
+    pub activity_instance_id: Option<String>,
     /// Archive-local process id (denormalised, same as the MESSAGE rows).
     pub process_id: String,
     /// When the timer becomes claimable.
@@ -286,7 +488,7 @@ pub async fn commit_step_with_timers(
     pool: &sqlx::PgPool,
     step: &StepWrite,
     timer_waits: &[StepTimerWait],
-) -> Result<()> {
+) -> Result<StepTaskOutcome> {
     commit_step_with_timers_releasing(pool, step, timer_waits, None).await
 }
 
@@ -309,7 +511,7 @@ pub async fn commit_step_with_timers_releasing(
     step: &StepWrite,
     timer_waits: &[StepTimerWait],
     claim_owner: Option<&str>,
-) -> Result<()> {
+) -> Result<StepTaskOutcome> {
     commit_step_with_timers_releasing_retiring(pool, step, timer_waits, claim_owner, &[]).await
 }
 
@@ -328,7 +530,7 @@ pub async fn commit_step_with_timers_releasing_retiring(
     timer_waits: &[StepTimerWait],
     claim_owner: Option<&str>,
     retired_aliases: &[(String, String)],
-) -> Result<()> {
+) -> Result<StepTaskOutcome> {
     commit_step_with_timers_releasing_retiring_gated(
         pool,
         step,
@@ -370,7 +572,7 @@ pub async fn commit_step_with_timers_releasing_retiring_gated(
     claim_owner: Option<&str>,
     retired_aliases: &[(String, String)],
     gate: &dyn CommitGate,
-) -> Result<()> {
+) -> Result<StepTaskOutcome> {
     for entry in &step.outbox {
         if entry.deployment != step.deployment || entry.instance_id != step.instance_id {
             return Err(PersistenceError::InvalidArgument(format!(
@@ -390,7 +592,7 @@ pub async fn commit_step_with_timers_releasing_retiring_gated(
         )
         .await?;
     }
-    write_step_with_timers_in(&mut tx, step, timer_waits).await?;
+    let outcome = write_step_with_timers_in(&mut tx, step, timer_waits).await?;
     // A synchronous-call chain's in-flight marker ends with the step that ends the chain.
     crate::stores::PgInflightChainStore::clear_in(&mut tx, &step.deployment, step.instance_id)
         .await?;
@@ -400,7 +602,8 @@ pub async fn commit_step_with_timers_releasing_retiring_gated(
     gate.before_commit(&mut tx).await?;
     tx.commit()
         .await
-        .map_err(PersistenceError::db("step commit"))
+        .map_err(PersistenceError::db("step commit"))?;
+    Ok(outcome)
 }
 
 /// The timer-carrying step's writes on an already-open (deployment-scoped) transaction —
@@ -409,8 +612,8 @@ pub async fn write_step_with_timers_in(
     conn: &mut sqlx::PgConnection,
     step: &StepWrite,
     timer_waits: &[StepTimerWait],
-) -> Result<()> {
-    write_step_in(conn, step).await?;
+) -> Result<StepTaskOutcome> {
+    let outcome = write_step_in(conn, step).await?;
     for timer in timer_waits {
         PgWaitStateStore::record_timer_waiting_in(
             conn,
@@ -418,11 +621,12 @@ pub async fn write_step_with_timers_in(
             step.instance_id,
             &timer.process_id,
             &timer.node_id,
+            timer.activity_instance_id.as_deref().unwrap_or(""),
             timer.due_at,
         )
         .await?;
     }
-    Ok(())
+    Ok(outcome)
 }
 
 // ---- instance migration (P1-8): the one commit shape that spans TWO deployment scopes -------
@@ -618,6 +822,7 @@ pub async fn commit_instance_migration(
     type WaitRowColumns = (
         String,
         String,
+        String,
         Option<String>,
         String,
         time::OffsetDateTime,
@@ -626,25 +831,27 @@ pub async fn commit_instance_migration(
         Option<time::OffsetDateTime>,
     );
     let waits: Vec<WaitRowColumns> = sqlx::query_as(
-        "SELECT node_id, process_id, correlation_key, status, created_at, resolved_at, kind, \
-         timer_due_at FROM waiting_event WHERE deployment_id = $1 AND instance_id = $2 FOR UPDATE",
+        "SELECT node_id, activity_instance_id, process_id, correlation_key, status, created_at, \
+         resolved_at, kind, timer_due_at FROM waiting_event \
+         WHERE deployment_id = $1 AND instance_id = $2 FOR UPDATE",
     )
     .bind(migration.from.as_str())
     .bind(migration.instance_id)
     .fetch_all(&mut *tx)
     .await
     .map_err(PersistenceError::db("migration read wait rows"))?;
-    // The wait table is keyed (deployment, instance, node): a mapping that folds two parked nodes
-    // onto one target id would silently lose a park. Caught here rather than as a raw key
-    // violation so the refusal names the collision.
-    let mut mapped_wait_nodes: std::collections::BTreeSet<String> =
+    // The wait table is keyed (deployment, instance, node, activity_instance_id — V806): a
+    // mapping that folds two parked (node, activity) pairs onto one target key would silently
+    // lose a park. Caught here rather than as a raw key violation so the refusal names the
+    // collision.
+    let mut mapped_wait_nodes: std::collections::BTreeSet<(String, String)> =
         std::collections::BTreeSet::new();
     for w in &waits {
-        let mapped = map_node(&w.0);
+        let mapped = (map_node(&w.0), w.1.clone());
         if !mapped_wait_nodes.insert(mapped.clone()) {
             return Err(PersistenceError::InvalidArgument(format!(
-                "the node mapping folds more than one parked wait node onto target node \
-                 '{mapped}' — a wait point would be lost"
+                "the node mapping folds more than one parked wait row onto target \
+                 {mapped:?} — a wait point would be lost"
             )));
         }
     }
@@ -714,9 +921,18 @@ pub async fn commit_instance_migration(
         .rearm_parks
         .as_ref()
         .filter(|frontier| !frontier.is_empty())
-        .and_then(|_| waits.iter().filter_map(|w| w.5).max());
-    for (node_id, process_id, correlation_key, status, created_at, resolved_at, kind, due_at) in
-        &waits
+        .and_then(|_| waits.iter().filter_map(|w| w.6).max());
+    for (
+        node_id,
+        activity_instance_id,
+        process_id,
+        correlation_key,
+        status,
+        created_at,
+        resolved_at,
+        kind,
+        due_at,
+    ) in &waits
     {
         let mapped_node = map_node(node_id);
         let rearm = migration
@@ -733,13 +949,15 @@ pub async fn commit_instance_migration(
             (status.as_str(), *resolved_at)
         };
         sqlx::query(
-            "INSERT INTO waiting_event (deployment_id, instance_id, node_id, process_id, \
-             correlation_key, status, created_at, resolved_at, kind, timer_due_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            "INSERT INTO waiting_event (deployment_id, instance_id, node_id, \
+             activity_instance_id, process_id, correlation_key, status, created_at, \
+             resolved_at, kind, timer_due_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(migration.to.as_str())
         .bind(migration.instance_id)
         .bind(&mapped_node)
+        .bind(activity_instance_id)
         .bind(migration.process_id.as_deref().unwrap_or(process_id))
         .bind(correlation_key)
         .bind(status)
@@ -819,6 +1037,7 @@ type JournalRowColumns = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
     String,
     Option<String>,
 );
@@ -854,8 +1073,9 @@ pub async fn carry_instance_journal(
 
     set_deployment_guc(&mut tx, from).await?;
     let journal: Vec<JournalRowColumns> = sqlx::query_as(
-        "SELECT seq, at, event_type, node_id, diagnostic_code, diagnostic_json, payload_json, \
-         spool_ref FROM audit_event WHERE deployment_id = $1 AND instance_id = $2 ORDER BY seq",
+        "SELECT seq, at, event_type, node_id, activity_instance_id, diagnostic_code, \
+         diagnostic_json, payload_json, spool_ref FROM audit_event \
+         WHERE deployment_id = $1 AND instance_id = $2 ORDER BY seq",
     )
     .bind(from.as_str())
     .bind(instance)
@@ -874,8 +1094,17 @@ pub async fn carry_instance_journal(
 
     set_deployment_guc(&mut tx, to).await?;
     let mut moved = 0u64;
-    for (seq, at, event_type, node_id, diagnostic_code, diagnostic_json, payload_json, spool_ref) in
-        journal
+    for (
+        seq,
+        at,
+        event_type,
+        node_id,
+        activity_instance_id,
+        diagnostic_code,
+        diagnostic_json,
+        payload_json,
+        spool_ref,
+    ) in journal
     {
         let row = AuditEventRow {
             deployment: to.clone(),
@@ -884,6 +1113,7 @@ pub async fn carry_instance_journal(
             at,
             event_type,
             node_id,
+            activity_instance_id,
             diagnostic_code,
             diagnostic_json,
             payload_json,

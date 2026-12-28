@@ -51,6 +51,11 @@ pub struct AuditEvent {
     /// `INSTANCE_FAILED` | `NODE_ENTERED` | `NODE_LEFT` | … .
     pub event_type: String,
     pub node_id: Option<String>,
+    /// The activity-instance identity of the activation this node event belongs to
+    /// (`<instance_id>:<activation_seq>` — the SF02 execution-identity ADR). `Some` on
+    /// `NODE_ENTERED`/`NODE_LEFT`; `None` on instance-lifecycle and transport events, and on
+    /// node events from an engine build that predates activity identity.
+    pub activity_instance_id: Option<String>,
     pub diagnostic_code: Option<String>,
     pub diagnostic_json: Option<String>,
     /// Capture payload — `"{}"` at metadata level, or the node's variables (with every
@@ -113,6 +118,9 @@ impl AuditEvent {
         obj.insert("eventType".into(), serde_json::json!(self.event_type));
         if let Some(n) = &self.node_id {
             obj.insert("nodeId".into(), serde_json::json!(n));
+        }
+        if let Some(a) = &self.activity_instance_id {
+            obj.insert("activityInstanceId".into(), serde_json::json!(a));
         }
         if let Some(c) = &self.diagnostic_code {
             obj.insert("diagnosticCode".into(), serde_json::json!(c));
@@ -340,6 +348,7 @@ impl AuditListener {
         diagnostic_json: Option<String>,
         payload_json: Option<String>,
         correlation: &std::collections::BTreeMap<String, String>,
+        activity_instance_id: Option<String>,
     ) {
         let (seq, attempt) = self.next_seq(deployment, instance_id);
         if let (Some(tracker), Some(a)) = (&self.tracker, &attempt) {
@@ -354,6 +363,7 @@ impl AuditListener {
             at: (self.clock)(),
             event_type: event_type.to_string(),
             node_id,
+            activity_instance_id,
             diagnostic_code: None,
             diagnostic_json,
             // `<q:audit capture="payload">` supplies the redacted variable snapshot; a metadata
@@ -389,6 +399,7 @@ impl ExecutionListener for AuditListener {
             None,
             None,
             &e.correlation,
+            None,
         );
     }
     fn on_instance_completed(&self, e: &InstanceEvent) {
@@ -405,6 +416,7 @@ impl ExecutionListener for AuditListener {
             None,
             None,
             &e.correlation,
+            None,
         );
         // The instance is finished: nothing emits for it again.
         self.seqs.borrow_mut().remove(&e.instance_id);
@@ -423,6 +435,7 @@ impl ExecutionListener for AuditListener {
             None,
             None,
             &e.correlation,
+            None,
         );
     }
     fn on_instance_resumed(&self, e: &InstanceEvent) {
@@ -439,6 +452,7 @@ impl ExecutionListener for AuditListener {
             None,
             None,
             &e.correlation,
+            None,
         );
     }
     fn on_instance_failed(&self, e: &InstanceEvent, diagnostic: &SutraError) {
@@ -455,6 +469,7 @@ impl ExecutionListener for AuditListener {
             Some(serde_json::json!({ "error": diagnostic.to_string() }).to_string()),
             None,
             &e.correlation,
+            None,
         );
     }
     fn on_token_entered(&self, e: &TokenEvent) {
@@ -473,6 +488,7 @@ impl ExecutionListener for AuditListener {
             None,
             e.payload_json.clone(),
             &e.correlation,
+            e.activity_instance_id.clone(),
         );
     }
     fn on_token_left(&self, e: &TokenEvent) {
@@ -489,6 +505,7 @@ impl ExecutionListener for AuditListener {
             None,
             None,
             &e.correlation,
+            e.activity_instance_id.clone(),
         );
     }
 }
@@ -542,6 +559,7 @@ mod tests {
             at: "2026-07-19T12:00:00Z".into(),
             event_type: "NODE_ENTERED".into(),
             node_id: Some("Start".into()),
+            activity_instance_id: None,
             diagnostic_code: None,
             diagnostic_json: None,
             payload_json: "{\"amount\":10}".into(),
@@ -613,6 +631,7 @@ mod tests {
             audit_sink: Some("jsonl".to_string()),
             payload_json: None,
             correlation: keys.clone(),
+            activity_instance_id: None,
         };
         let (spool, dir) = test_spool();
         let listener = AuditListener::new(spool.sender(), || "t".to_string());
@@ -656,6 +675,7 @@ mod tests {
             audit_sink: Some("jsonl".to_string()),
             payload_json: None,
             correlation: Default::default(),
+            activity_instance_id: None,
         };
 
         // First pass: STARTED=1, NODE_ENTERED=2, SUSPENDED=3 — the persisted high-water is 3.
@@ -816,6 +836,7 @@ mod tests {
             audit_sink: Some("jsonl".to_string()),
             payload_json: Some(captured.to_string()),
             correlation: Default::default(),
+            activity_instance_id: None,
         };
         // NODE_ENTERED carries the captured (already-redacted) payload verbatim.
         listener.on_token_entered(&token);

@@ -28,6 +28,7 @@ use sutra_channels::{
     DeferredSettle, Diagnostic, DispatchOutcome, DrainingSink, EngineHandle, EngineShard,
     InboundChain, InboundMessage, InstanceBridge, InstanceClaimOutcome, Namespace, OutboxEmission,
     ResolvedResume, ShardLaneMetrics, SuspendedInstance, TimerWaitRecord, ValidatorRegistry,
+    WaitKey,
 };
 use sutra_executor::{DeploymentId, TaskRegistry, TokenExecutor, Variables};
 
@@ -292,7 +293,7 @@ impl InstanceBridge for SharedBridge {
         _deployment: &DeploymentId,
         instance_id: &str,
         snapshot: &SuspendedInstance,
-        _satisfied_wait_nodes: &[String],
+        _satisfied_wait_nodes: &[WaitKey],
         _aliases: &[AliasRecord],
         _timer_waits: &[TimerWaitRecord],
         _emissions: &[OutboxEmission],
@@ -1130,7 +1131,7 @@ impl InstanceBridge for ClaimHeldBridge {
         _d: &DeploymentId,
         _i: &str,
         _s: &SuspendedInstance,
-        _w: &[String],
+        _w: &[WaitKey],
         _a: &[AliasRecord],
         _t: &[TimerWaitRecord],
         _e: &[OutboxEmission],

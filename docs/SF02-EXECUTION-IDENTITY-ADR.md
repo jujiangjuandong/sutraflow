@@ -129,3 +129,32 @@ snapshot's activity table + wait rows atomically in one step commit.
   in-flight instances survive the upgrade.
 - Out of scope: Flowable's full execution-tree queries, async continuations,
   migration APIs — SF05 territory.
+
+## 6. Implementation status (SF02-B)
+
+Shipped in `agent/sf02-b-wait-scope-identity`:
+
+- `activity_instance_id = <instance_id>:<activation_seq>` minted per node
+  activation in `run_node` / `run_inner_activity`; carried on `TokenEvent`,
+  `AuditEvent` (JSONL spool key `activityInstanceId`, OTel attribute
+  `activity_instance_id`, SQL column `audit_event.activity_instance_id` —
+  migration V207), `InstanceSnapshot` (`sutra.activationSeq` high-water +
+  `sutra.waitAct.<nodeId>` per-wait bindings), and `SuspendedInstance`.
+- Loop wrappers (multi-instance / standard loop) mint no id of their own;
+  each iteration mints one and reports its own `NODE_ENTERED`/`NODE_LEFT`
+  (PAR-010's missing per-iteration audit). Reconstruction ghosts mint
+  nothing.
+- A satisfied wait's `NODE_LEFT` reuses the `activity_instance_id` the park
+  bound, so enter/leave name the same activity across suspend/resume.
+
+Deferred, deliberately:
+
+- `waiting_event.activity_instance_id` + widened PK (§2 table): no current
+  consumer needs it — two concurrent waits at one node remain impossible,
+  and relay fencing reads the snapshot's `sutra.waitAct.*` bindings, which
+  are authoritative for resume. The column lands with the first feature
+  that stores per-activity wait rows (SF03's task table has its own
+  identity columns; a same-node concurrent wait would force it sooner).
+- `parent_activity_instance_id` scope chains (§3.3): recorded as future
+  work; MI/subprocess scope identity is currently implicit in the snapshot
+  nesting, sufficient for SF02-B's probes.

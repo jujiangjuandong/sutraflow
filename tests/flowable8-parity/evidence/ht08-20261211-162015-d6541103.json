@@ -1,0 +1,54 @@
+{
+  "scenario": "HT08",
+  "title": "delegate + resolve",
+  "run_id": "ht08-20261211-162015-d6541103",
+  "checks": [
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht08",
+      "status": "PASS",
+      "detail": "ht08-20261211162015-25c7c374"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=a664398e-87b0-4341-86ad-b78a0f19e6d2"
+    },
+    {
+      "name": "ht08.delegate_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht08.delegated_shape",
+      "status": "PASS",
+      "detail": "['06b6f911-76b7-4dde-b7d0-7ff114776072', 'ASSIGNED', 'bob', 'ann', '3', 'a664398e-87b0-4341-86ad-b78a0f19e6d2', 'a664398e-87b0-4341-86ad-b78a0f19e6d2:2', 'ht']"
+    },
+    {
+      "name": "ht08.owner_complete_403",
+      "status": "PASS",
+      "detail": "HTTP 403"
+    },
+    {
+      "name": "ht08.delegate_resolves",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht08.back_to_owner",
+      "status": "PASS",
+      "detail": "['06b6f911-76b7-4dde-b7d0-7ff114776072', 'ASSIGNED', 'ann', '', '4', 'a664398e-87b0-4341-86ad-b78a0f19e6d2', 'a664398e-87b0-4341-86ad-b78a0f19e6d2:2', 'ht']"
+    },
+    {
+      "name": "ht08.audit_events",
+      "status": "PASS",
+      "detail": "2"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

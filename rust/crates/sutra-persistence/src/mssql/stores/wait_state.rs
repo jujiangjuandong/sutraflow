@@ -22,22 +22,33 @@ pub struct MssqlWaitStateStore {
 /// same non-deadlocking shape the instance store uses).
 const SQL_RECORD_UPDATE: &str = "UPDATE waiting_event SET \
        process_id = @P4, correlation_key = @P5, status = 'WAITING', resolved_at = NULL \
-     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3";
+     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3 \
+       AND activity_instance_id = @P6";
+
+/// V806 upgrade reconciliation (PostgreSQL reference: `SQL_CLEAR_UNSCOPED`) — delete the
+/// still-WAITING '' row a pre-V806 write left for this node before upserting the row under
+/// its real activity id.
+const SQL_CLEAR_UNSCOPED: &str = "DELETE FROM waiting_event \
+     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3 \
+       AND activity_instance_id = '' AND status = 'WAITING'";
 
 /// [`SQL_RECORD_UPDATE`]'s fresh-incarnation twin — the duplicate-key race fallback for
 /// [`SQL_RECORD_FRESH`].
 const SQL_RECORD_FRESH_UPDATE: &str = "UPDATE waiting_event SET \
        process_id = @P4, correlation_key = @P5, status = 'WAITING', resolved_at = NULL, \
        kind = 'MESSAGE', timer_due_at = NULL \
-     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3";
+     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3 \
+       AND activity_instance_id = @P6";
 
 const SQL_RECORD: &str = "UPDATE waiting_event SET \
        process_id = @P4, correlation_key = @P5, status = 'WAITING', resolved_at = NULL \
-     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3; \
+     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3 \
+       AND activity_instance_id = @P6; \
      IF @@ROWCOUNT = 0 \
        INSERT INTO waiting_event \
-         (deployment_id, instance_id, node_id, process_id, correlation_key, status, created_at) \
-       VALUES (@P1, @P2, @P3, @P4, @P5, 'WAITING', SYSUTCDATETIME());";
+         (deployment_id, instance_id, node_id, activity_instance_id, process_id, \
+          correlation_key, status, created_at) \
+       VALUES (@P1, @P2, @P3, @P6, @P4, @P5, 'WAITING', SYSUTCDATETIME());";
 
 /// Fresh-incarnation upsert (PostgreSQL reference: `SQL_RECORD_FRESH`) — additionally resets
 /// the V803 timer columns, for a node the same step both resolved and re-parks (a channel-call
@@ -46,11 +57,13 @@ const SQL_RECORD: &str = "UPDATE waiting_event SET \
 const SQL_RECORD_FRESH: &str = "UPDATE waiting_event SET \
        process_id = @P4, correlation_key = @P5, status = 'WAITING', resolved_at = NULL, \
        kind = 'MESSAGE', timer_due_at = NULL \
-     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3; \
+     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3 \
+       AND activity_instance_id = @P6; \
      IF @@ROWCOUNT = 0 \
        INSERT INTO waiting_event \
-         (deployment_id, instance_id, node_id, process_id, correlation_key, status, created_at) \
-       VALUES (@P1, @P2, @P3, @P4, @P5, 'WAITING', SYSUTCDATETIME());";
+         (deployment_id, instance_id, node_id, activity_instance_id, process_id, \
+          correlation_key, status, created_at) \
+       VALUES (@P1, @P2, @P3, @P6, @P4, @P5, 'WAITING', SYSUTCDATETIME());";
 
 const SQL_RESOLVE_NODE: &str = "UPDATE waiting_event \
      SET status = 'RESOLVED', resolved_at = SYSUTCDATETIME() \
@@ -63,20 +76,22 @@ const SQL_RESOLVE_ALL: &str = "UPDATE waiting_event \
 const SQL_RECORD_TIMER_UPDATE: &str = "UPDATE waiting_event SET \
        process_id = @P4, status = 'WAITING', resolved_at = NULL, kind = 'TIMER', \
        timer_due_at = @P5 \
-     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3";
+     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3 \
+       AND activity_instance_id = @P6";
 
 const SQL_RECORD_TIMER: &str = "UPDATE waiting_event SET \
        process_id = @P4, status = 'WAITING', resolved_at = NULL, kind = 'TIMER', \
        timer_due_at = @P5 \
-     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3; \
+     WHERE deployment_id = @P1 AND instance_id = @P2 AND node_id = @P3 \
+       AND activity_instance_id = @P6; \
      IF @@ROWCOUNT = 0 \
        INSERT INTO waiting_event \
-         (deployment_id, instance_id, node_id, process_id, correlation_key, status, \
-          created_at, kind, timer_due_at) \
-       VALUES (@P1, @P2, @P3, @P4, NULL, 'WAITING', SYSUTCDATETIME(), 'TIMER', @P5);";
+         (deployment_id, instance_id, node_id, activity_instance_id, process_id, \
+          correlation_key, status, created_at, kind, timer_due_at) \
+       VALUES (@P1, @P2, @P3, @P6, @P4, NULL, 'WAITING', SYSUTCDATETIME(), 'TIMER', @P5);";
 
 const SQL_CLAIM_DUE_TIMERS: &str = "SELECT TOP (@P3) instance_id, process_id, node_id, \
-      timer_due_at \
+      activity_instance_id, timer_due_at \
      FROM waiting_event WITH (UPDLOCK, ROWLOCK, READPAST) \
      WHERE deployment_id = @P1 AND kind = 'TIMER' AND status = 'WAITING' \
        AND timer_due_at <= @P2 \
@@ -99,13 +114,29 @@ impl MssqlWaitStateStore {
         instance_id: Uuid,
         process_id: &str,
         node_id: &str,
+        activity_instance_id: &str,
         correlation_key: Option<&str>,
     ) -> Result<()> {
+        Self::clear_unscoped_in(
+            client,
+            deployment,
+            instance_id,
+            node_id,
+            activity_instance_id,
+        )
+        .await?;
         let dep = deployment.as_str();
         let outcome = client
             .execute(
                 SQL_RECORD,
-                &[&dep, &instance_id, &node_id, &process_id, &correlation_key],
+                &[
+                    &dep,
+                    &instance_id,
+                    &node_id,
+                    &process_id,
+                    &correlation_key,
+                    &activity_instance_id,
+                ],
             )
             .await;
         match outcome {
@@ -114,7 +145,14 @@ impl MssqlWaitStateStore {
                 client
                     .execute(
                         SQL_RECORD_UPDATE,
-                        &[&dep, &instance_id, &node_id, &process_id, &correlation_key],
+                        &[
+                            &dep,
+                            &instance_id,
+                            &node_id,
+                            &process_id,
+                            &correlation_key,
+                            &activity_instance_id,
+                        ],
                     )
                     .await
                     .map_err(PersistenceError::mssql("waiting_event recordWaiting retry"))?;
@@ -124,6 +162,27 @@ impl MssqlWaitStateStore {
         }
     }
 
+    /// The V806 ''-row reconciliation, run ahead of every aii-scoped upsert.
+    async fn clear_unscoped_in(
+        client: &mut MssqlClient,
+        deployment: &DeploymentId,
+        instance_id: Uuid,
+        node_id: &str,
+        activity_instance_id: &str,
+    ) -> Result<()> {
+        if activity_instance_id.is_empty() {
+            return Ok(());
+        }
+        client
+            .execute(
+                SQL_CLEAR_UNSCOPED,
+                &[&deployment.as_str(), &instance_id, &node_id],
+            )
+            .await
+            .map_err(PersistenceError::mssql("waiting_event clearUnscoped"))?;
+        Ok(())
+    }
+
     /// [`Self::record_waiting_in`] for a node's FRESH incarnation ([`SQL_RECORD_FRESH`]).
     pub async fn record_waiting_fresh_in(
         client: &mut MssqlClient,
@@ -131,13 +190,29 @@ impl MssqlWaitStateStore {
         instance_id: Uuid,
         process_id: &str,
         node_id: &str,
+        activity_instance_id: &str,
         correlation_key: Option<&str>,
     ) -> Result<()> {
+        Self::clear_unscoped_in(
+            client,
+            deployment,
+            instance_id,
+            node_id,
+            activity_instance_id,
+        )
+        .await?;
         let dep = deployment.as_str();
         let outcome = client
             .execute(
                 SQL_RECORD_FRESH,
-                &[&dep, &instance_id, &node_id, &process_id, &correlation_key],
+                &[
+                    &dep,
+                    &instance_id,
+                    &node_id,
+                    &process_id,
+                    &correlation_key,
+                    &activity_instance_id,
+                ],
             )
             .await;
         match outcome {
@@ -146,7 +221,14 @@ impl MssqlWaitStateStore {
                 client
                     .execute(
                         SQL_RECORD_FRESH_UPDATE,
-                        &[&dep, &instance_id, &node_id, &process_id, &correlation_key],
+                        &[
+                            &dep,
+                            &instance_id,
+                            &node_id,
+                            &process_id,
+                            &correlation_key,
+                            &activity_instance_id,
+                        ],
                     )
                     .await
                     .map_err(PersistenceError::mssql(
@@ -170,14 +252,30 @@ impl MssqlWaitStateStore {
         instance_id: Uuid,
         process_id: &str,
         node_id: &str,
+        activity_instance_id: &str,
         due_at: OffsetDateTime,
     ) -> Result<()> {
+        Self::clear_unscoped_in(
+            client,
+            deployment,
+            instance_id,
+            node_id,
+            activity_instance_id,
+        )
+        .await?;
         let dep = deployment.as_str();
         let due_at = to_db(due_at);
         let outcome = client
             .execute(
                 SQL_RECORD_TIMER,
-                &[&dep, &instance_id, &node_id, &process_id, &due_at],
+                &[
+                    &dep,
+                    &instance_id,
+                    &node_id,
+                    &process_id,
+                    &due_at,
+                    &activity_instance_id,
+                ],
             )
             .await;
         match outcome {
@@ -186,7 +284,14 @@ impl MssqlWaitStateStore {
                 client
                     .execute(
                         SQL_RECORD_TIMER_UPDATE,
-                        &[&dep, &instance_id, &node_id, &process_id, &due_at],
+                        &[
+                            &dep,
+                            &instance_id,
+                            &node_id,
+                            &process_id,
+                            &due_at,
+                            &activity_instance_id,
+                        ],
                     )
                     .await
                     .map_err(PersistenceError::mssql(
@@ -244,6 +349,7 @@ impl MssqlWaitStateStore {
                     instance_id: req(row, "instance_id")?,
                     process_id: req::<&str>(row, "process_id")?.to_owned(),
                     node_id: req::<&str>(row, "node_id")?.to_owned(),
+                    activity_instance_id: req::<&str>(row, "activity_instance_id")?.to_owned(),
                     due_at: from_db(due_at),
                 })
             })
@@ -288,6 +394,7 @@ impl WaitStateStore for MssqlWaitStateStore {
             instance_id,
             process_id,
             node_id,
+            "",
             correlation_key,
         )
         .await
@@ -337,8 +444,9 @@ impl WaitStateStore for MssqlWaitStateStore {
         // Positional parameters assembled per filter shape (no dynamic builder on this
         // client stack).
         let mut sql = String::from(
-            "SELECT instance_id, process_id, node_id, correlation_key, status, created_at, \
-             resolved_at FROM waiting_event WHERE deployment_id = @P1 AND status = @P2",
+            "SELECT instance_id, process_id, node_id, activity_instance_id, correlation_key, \
+             status, created_at, resolved_at FROM waiting_event WHERE deployment_id = @P1 \
+             AND status = @P2",
         );
         let mut params: Vec<&dyn tiberius::ToSql> = vec![&dep, &status];
         if let Some(process_id) = &filter.process_id {
@@ -375,6 +483,7 @@ impl WaitStateStore for MssqlWaitStateStore {
                     instance_id: req(row, "instance_id")?,
                     process_id: req::<&str>(row, "process_id")?.to_owned(),
                     node_id: req::<&str>(row, "node_id")?.to_owned(),
+                    activity_instance_id: req::<&str>(row, "activity_instance_id")?.to_owned(),
                     correlation_key: opt::<&str>(row, "correlation_key")?.map(str::to_owned),
                     status: req::<&str>(row, "status")?.to_owned(),
                     created_at: from_db(created_at),

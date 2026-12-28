@@ -1,0 +1,60 @@
+{
+  "scenario": "HT17-18",
+  "title": "re-entry identity + stale task",
+  "run_id": "ht17-18-20261206-083928-6fb60d7c",
+  "checks": [
+    {
+      "name": "post_htl-start",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht1718",
+      "status": "PASS",
+      "detail": "ht1718-20261206083928-f535fc10"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=5af766fd-d562-4b98-9621-93be5e0eb02f"
+    },
+    {
+      "name": "ht17.first_complete",
+      "status": "FAIL",
+      "detail": "HTTP 403"
+    },
+    {
+      "name": "ht17.gate_message",
+      "status": "FAIL",
+      "detail": "HTTP 500"
+    },
+    {
+      "name": "ht17.second_task",
+      "status": "PASS",
+      "detail": "['9170f4c9-40b9-46b9-9460-57c2b19ec39a']"
+    },
+    {
+      "name": "ht17.new_activity_identity",
+      "status": "FAIL",
+      "detail": "5af766fd-d562-4b98-9621-93be5e0eb02f:2 -> 5af766fd-d562-4b98-9621-93be5e0eb02f:2"
+    },
+    {
+      "name": "ht18.stale_task_409",
+      "status": "FAIL",
+      "detail": "HTTP 403"
+    },
+    {
+      "name": "ht18.new_task_completes",
+      "status": "FAIL",
+      "detail": "HTTP 403"
+    }
+  ],
+  "result": "FAIL",
+  "failed_checks": [
+    "ht17.first_complete",
+    "ht17.gate_message",
+    "ht17.new_activity_identity",
+    "ht18.stale_task_409",
+    "ht18.new_task_completes"
+  ]
+}

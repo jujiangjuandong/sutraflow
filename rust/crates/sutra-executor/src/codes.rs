@@ -59,6 +59,14 @@ pub const RUNTIME_RETRY_EXHAUSTED: &str = "SUTRA.RUNTIME.RETRY.EXHAUSTED";
 /// policy that never fires is exactly the kind of silent no-op this engine refuses to ship.
 pub const DISPATCH_RETRY_UNSUPPORTED_CONTEXT: &str = "SUTRA.DISPATCH.RETRY.UNSUPPORTED_CONTEXT";
 
+/// A wait-state node (userTask / message or timer catch / receiveTask, incl. a
+/// channel-call park) reached inside a scope runner whose wait frontier is
+/// discarded on return — embedded / transaction / event sub-process, or an
+/// inlined callActivity. Parking there would silently evaporate the wait, so
+/// the pass fails closed instead. The loader rejects the statically visible
+/// placements; this is the runtime floor.
+pub const DISPATCH_WAIT_UNSUPPORTED_CONTEXT: &str = "SUTRA.DISPATCH.WAIT.UNSUPPORTED_CONTEXT";
+
 pub const OUTBOUND_REPLY_DEST_REQUIRED_NOT_SET: &str = "SUTRA.OUTBOUND.REPLY_DEST_REQUIRED_NOT_SET";
 pub const OUTBOUND_REPLY_AUTH_RESOLVER_NOT_FOUND: &str =
     "SUTRA.OUTBOUND.REPLY_AUTH_RESOLVER_NOT_FOUND";

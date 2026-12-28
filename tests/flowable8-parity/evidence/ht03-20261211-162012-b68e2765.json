@@ -1,0 +1,44 @@
+{
+  "scenario": "HT03",
+  "title": "ineligible claim denied / group claim",
+  "run_id": "ht03-20261211-162012-b68e2765",
+  "checks": [
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht03",
+      "status": "PASS",
+      "detail": "ht03-20261211162012-d856ef53"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=afe02a9c-9b0e-471b-87d5-570069c783cd"
+    },
+    {
+      "name": "ht03.dave_claim_403",
+      "status": "PASS",
+      "detail": "HTTP 403"
+    },
+    {
+      "name": "ht03.still_open",
+      "status": "PASS",
+      "detail": "['97bf42d5-cfa7-4a30-bb12-b65bbfa5d0a4', 'OPEN', '', '', '1', 'afe02a9c-9b0e-471b-87d5-570069c783cd', 'afe02a9c-9b0e-471b-87d5-570069c783cd:2', 'ht']"
+    },
+    {
+      "name": "ht03.carol_group_claim",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht03.carol_complete",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

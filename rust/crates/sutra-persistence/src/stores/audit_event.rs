@@ -35,6 +35,10 @@ pub struct AuditEventRow {
     pub at: OffsetDateTime,
     pub event_type: String,
     pub node_id: Option<String>,
+    /// The activity-instance identity of the activation this node event belongs to
+    /// (`<instance_id>:<activation_seq>`, V207 — the SF02 execution-identity ADR). `None` on
+    /// instance-lifecycle, transport and pre-V207 rows.
+    pub activity_instance_id: Option<String>,
     pub diagnostic_code: Option<String>,
     pub diagnostic_json: Option<String>,
     pub payload_json: String,
@@ -91,6 +95,9 @@ pub struct AuditEventRecord {
     pub event_type: String,
     /// The node the event happened at, when it is a node-scoped event.
     pub node_id: Option<String>,
+    /// The activity-instance identity of the activation (V207); `None` on lifecycle,
+    /// transport and pre-V207 rows.
+    pub activity_instance_id: Option<String>,
     /// The stable `SUTRA.*` code, for the events that carry a diagnostic.
     pub diagnostic_code: Option<String>,
     /// The diagnostic's JSON body, when one was captured.
@@ -110,9 +117,10 @@ pub struct PgAuditEventStore {
 /// so both the V202 `(deployment, instance, seq)` index and the V205 `spool_ref` index dedup it
 /// (first writer wins).
 const SQL_INSERT: &str = "INSERT INTO audit_event \
-     (deployment_id, instance_id, seq, at, event_type, node_id, diagnostic_code, \
-      diagnostic_json, payload_json, spool_ref, attempt_id, attempt_base, attempt_at) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+     (deployment_id, instance_id, seq, at, event_type, node_id, activity_instance_id, \
+      diagnostic_code, diagnostic_json, payload_json, spool_ref, attempt_id, attempt_base, \
+      attempt_at) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
      ON CONFLICT DO NOTHING";
 
 /// A run of engine events in one statement (the batch form of [`SQL_INSERT`]): `$1` is the
@@ -122,17 +130,19 @@ const SQL_INSERT: &str = "INSERT INTO audit_event \
 /// `(deployment, instance, seq)` is skipped exactly as in the single-row form; `DO NOTHING` also
 /// tolerates two rows with one key in the same statement.
 const SQL_INSERT_BATCH: &str = "INSERT INTO audit_event \
-     (deployment_id, instance_id, seq, at, event_type, node_id, diagnostic_code, \
-      diagnostic_json, payload_json, spool_ref, attempt_id, attempt_base, attempt_at) \
-     SELECT $1, u.instance_id, u.seq, u.at, u.event_type, u.node_id, u.diagnostic_code, \
-            u.diagnostic_json, u.payload_json, u.spool_ref, u.attempt_id, u.attempt_base, \
-            u.attempt_at \
+     (deployment_id, instance_id, seq, at, event_type, node_id, activity_instance_id, \
+      diagnostic_code, diagnostic_json, payload_json, spool_ref, attempt_id, attempt_base, \
+      attempt_at) \
+     SELECT $1, u.instance_id, u.seq, u.at, u.event_type, u.node_id, u.activity_instance_id, \
+            u.diagnostic_code, u.diagnostic_json, u.payload_json, u.spool_ref, u.attempt_id, \
+            u.attempt_base, u.attempt_at \
      FROM UNNEST($2::uuid[], $3::int4[], $4::timestamptz[], $5::text[], $6::text[], \
-                 $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::int4[], \
-                 $13::timestamptz[]) \
-          WITH ORDINALITY AS u(instance_id, seq, at, event_type, node_id, diagnostic_code, \
-                               diagnostic_json, payload_json, spool_ref, attempt_id, \
-                               attempt_base, attempt_at, ord) \
+                 $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], \
+                 $13::int4[], $14::timestamptz[]) \
+          WITH ORDINALITY AS u(instance_id, seq, at, event_type, node_id, \
+                               activity_instance_id, diagnostic_code, diagnostic_json, \
+                               payload_json, spool_ref, attempt_id, attempt_base, attempt_at, \
+                               ord) \
      ORDER BY u.ord \
      ON CONFLICT DO NOTHING";
 
@@ -256,7 +266,7 @@ const SQL_AMEND_PAYLOAD: &str = "UPDATE audit_event SET payload_json = $3 \
 /// The instance-history page: seq-ordered, cursor-paged on `seq > $3`. Rides the
 /// `audit_event_instance (deployment_id, instance_id, seq)` index end to end — no sort, no scan.
 const SQL_LIST_FOR_INSTANCE: &str = "SELECT id, seq, ordinal, at, event_type, node_id, \
-      diagnostic_code, diagnostic_json, payload_json \
+      activity_instance_id, diagnostic_code, diagnostic_json, payload_json \
      FROM audit_event \
      WHERE deployment_id = $1 AND instance_id = $2 AND seq > $3 \
      ORDER BY seq ASC, ordinal ASC, id ASC LIMIT $4";
@@ -264,7 +274,7 @@ const SQL_LIST_FOR_INSTANCE: &str = "SELECT id, seq, ordinal, at, event_type, no
 /// The instance-history page by journal ordinal: cursor-paged on `ordinal > $3`, riding the V203
 /// `audit_event_instance_ordinal (deployment_id, instance_id, ordinal)` index.
 const SQL_LIST_FOR_INSTANCE_BY_ORDINAL: &str = "SELECT id, seq, ordinal, at, event_type, \
-      node_id, diagnostic_code, diagnostic_json, payload_json \
+      node_id, activity_instance_id, diagnostic_code, diagnostic_json, payload_json \
      FROM audit_event \
      WHERE deployment_id = $1 AND instance_id = $2 AND ordinal > $3 \
      ORDER BY ordinal ASC LIMIT $4";
@@ -280,6 +290,7 @@ type AuditEventColumns = (
     Option<i64>,
     OffsetDateTime,
     String,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -335,6 +346,7 @@ impl PgAuditEventStore {
             .bind(row.at)
             .bind(&row.event_type)
             .bind(&row.node_id)
+            .bind(&row.activity_instance_id)
             .bind(&row.diagnostic_code)
             .bind(&row.diagnostic_json)
             .bind(&row.payload_json)
@@ -545,6 +557,10 @@ impl PgAuditEventStore {
         let ats: Vec<OffsetDateTime> = rows.iter().map(|r| r.at).collect();
         let event_types: Vec<&str> = rows.iter().map(|r| r.event_type.as_str()).collect();
         let node_ids: Vec<Option<&str>> = rows.iter().map(|r| r.node_id.as_deref()).collect();
+        let activity_instance_ids: Vec<Option<&str>> = rows
+            .iter()
+            .map(|r| r.activity_instance_id.as_deref())
+            .collect();
         let codes: Vec<Option<&str>> = rows.iter().map(|r| r.diagnostic_code.as_deref()).collect();
         let diagnostics: Vec<Option<&str>> =
             rows.iter().map(|r| r.diagnostic_json.as_deref()).collect();
@@ -569,6 +585,7 @@ impl PgAuditEventStore {
             .bind(ats)
             .bind(event_types)
             .bind(node_ids)
+            .bind(activity_instance_ids)
             .bind(codes)
             .bind(diagnostics)
             .bind(payloads)
@@ -667,6 +684,7 @@ impl PgAuditEventStore {
                     at,
                     event_type,
                     node_id,
+                    activity_instance_id,
                     diagnostic_code,
                     diagnostic_json,
                     payload_json,
@@ -677,6 +695,7 @@ impl PgAuditEventStore {
                     at,
                     event_type,
                     node_id,
+                    activity_instance_id,
                     diagnostic_code,
                     diagnostic_json,
                     payload_json,
@@ -692,12 +711,13 @@ impl PgAuditEventStore {
         instance_id: Uuid,
     ) -> Result<Vec<(i64, String)>> {
         let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
-        let rows: Vec<(i64, String)> = sqlx::query_as(&sql_list_media_for_instance())
-            .bind(deployment.as_str())
-            .bind(instance_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(PersistenceError::db("audit_event list media for instance"))?;
+        let rows: Vec<(i64, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql_list_media_for_instance()))
+                .bind(deployment.as_str())
+                .bind(instance_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(PersistenceError::db("audit_event list media for instance"))?;
         tx.commit()
             .await
             .map_err(PersistenceError::db("audit_event list media commit"))?;
@@ -714,7 +734,7 @@ impl PgAuditEventStore {
         batch: i64,
     ) -> Result<u64> {
         let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
-        let deleted = sqlx::query(&sql_delete_expired_batch())
+        let deleted = sqlx::query(sqlx::AssertSqlSafe(sql_delete_expired_batch()))
             .bind(deployment.as_str())
             .bind(retention.as_secs_f64())
             .bind(batch)
@@ -739,14 +759,15 @@ impl PgAuditEventStore {
         limit: i64,
     ) -> Result<Vec<PendingMediaRow>> {
         let mut tx = begin_deployment_tx(&self.pool, deployment).await?;
-        let rows: Vec<(i64, Uuid, String, bool)> = sqlx::query_as(&sql_list_media_page())
-            .bind(deployment.as_str())
-            .bind(after_id)
-            .bind(retention.as_secs_f64())
-            .bind(limit)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(PersistenceError::db("audit_event list media page"))?;
+        let rows: Vec<(i64, Uuid, String, bool)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql_list_media_page()))
+                .bind(deployment.as_str())
+                .bind(after_id)
+                .bind(retention.as_secs_f64())
+                .bind(limit)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(PersistenceError::db("audit_event list media page"))?;
         tx.commit()
             .await
             .map_err(PersistenceError::db("audit_event list media page commit"))?;

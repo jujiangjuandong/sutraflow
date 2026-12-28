@@ -18,7 +18,7 @@ use sutra_bpmn::BpmnModelLoader;
 use sutra_channels::{
     AliasRecord, ChannelBinding, ChannelEngine, CodecRegistry, Diagnostic, DispatchOutcome,
     DrainingSink, InboundChain, InboundMessage, InstanceBridge, Namespace, OutboxEmission,
-    SuspendedInstance, TimerWaitRecord, ValidatorRegistry,
+    SuspendedInstance, TimerWaitRecord, ValidatorRegistry, WaitKey,
 };
 use sutra_executor::{DeploymentId, TaskError, TaskRegistry, TokenExecutor};
 use sutra_feel::FeelValue;
@@ -180,7 +180,7 @@ impl InstanceBridge for Bridge {
         _deployment: &DeploymentId,
         instance_id: &str,
         _snapshot: &SuspendedInstance,
-        _satisfied_wait_nodes: &[String],
+        _satisfied_wait_nodes: &[WaitKey],
         _aliases: &[AliasRecord],
         _timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],
@@ -193,7 +193,7 @@ impl InstanceBridge for Bridge {
         _deployment: &DeploymentId,
         instance_id: &str,
         _snapshot: &SuspendedInstance,
-        _satisfied_wait_nodes: &[String],
+        _satisfied_wait_nodes: &[WaitKey],
         _aliases: &[AliasRecord],
         _timer_waits: &[TimerWaitRecord],
         emissions: &[OutboxEmission],

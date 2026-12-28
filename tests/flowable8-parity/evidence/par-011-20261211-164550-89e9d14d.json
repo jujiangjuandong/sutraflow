@@ -1,0 +1,92 @@
+{
+  "scenario": "PAR-011",
+  "title": "parallel MI userTask (SF04-B supported)",
+  "run_id": "par-011-20261211-164550-89e9d14d",
+  "observations": {
+    "fb_wait": [
+      "MIUser",
+      "MIUser"
+    ],
+    "su_tasks": [
+      [
+        "7cd9e6fa-711d-41ec-a64c-2b20fdd8aab9",
+        "OPEN",
+        "",
+        "",
+        "1",
+        "d6c81551-2f70-4732-9844-442c5de21d53",
+        "d6c81551-2f70-4732-9844-442c5de21d53:2",
+        "parity"
+      ],
+      [
+        "f7193967-68e5-4696-bf0f-194575fa954c",
+        "OPEN",
+        "",
+        "",
+        "1",
+        "d6c81551-2f70-4732-9844-442c5de21d53",
+        "d6c81551-2f70-4732-9844-442c5de21d53:3",
+        "parity"
+      ]
+    ]
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par011-mi-user.sutra -> dep-1576d2a5b38af664662ae806"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.two_mi_tasks",
+      "status": "PASS",
+      "detail": "['MIUser', 'MIUser']"
+    },
+    {
+      "name": "fb.runtime_gone",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "su.start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "su.instance_found",
+      "status": "PASS",
+      "detail": "iid=d6c81551-2f70-4732-9844-442c5de21d53"
+    },
+    {
+      "name": "su.two_open_tasks",
+      "status": "PASS",
+      "detail": "[['7cd9e6fa-711d-41ec-a64c-2b20fdd8aab9', 'OPEN', '', '', '1', 'd6c81551-2f70-4732-9844-442c5de21d53', 'd6c81551-2f70-4732-9844-442c5de21d53:2', 'parity'], ['f7193967-68e5-4696-bf0f-194575fa954c', 'OPEN', '', '', '1', 'd6c81551-2f70-4732-9844-442c5de21d53', 'd6c81551-2f70-4732-9844-442c5de21d53:3', 'parity']]"
+    },
+    {
+      "name": "su.complete_7cd9e6fa",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': '7cd9e6fa-711d-41ec-a64c-2b20fdd8aab9', 'deployment': 'dep-1576d2a5b38af664662ae806', 'tenantId': 'parity', 'instanceId': 'd6c81551-2f70-4732-9844-442c5de21d53', 'processId': 'par011-mi-user', 'processVersion': '1.0.0', 'nodeId': 'MIUser', 'activityInstanceId': 'd6c81551-2f70-4732-9844-442c5de21d53:2', 'name': 'MI user task x2', 'status': 'COMPLETED', 'assignee': 'alice', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 50, 'dueDate': None, 'followUpDate': None, 'version': 3, 'createdAt': [2026, 345, 16, 45, 50, 922175000, 0, 0, 0], 'claimedAt': [2026, 345, 16, 45, 51, 326313000, 0, 0, 0], 'assignedAt': [2026, 345, 16, 45, 51, 326313000, 0, 0, 0], 'completedAt': [2026, 345, 16, 45, 51, 383061000, 0, 0, 0], 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "su.complete_f7193967",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': 'f7193967-68e5-4696-bf0f-194575fa954c', 'deployment': 'dep-1576d2a5b38af664662ae806', 'tenantId': 'parity', 'instanceId': 'd6c81551-2f70-4732-9844-442c5de21d53', 'processId': 'par011-mi-user', 'processVersion': '1.0.0', 'nodeId': 'MIUser', 'activityInstanceId': 'd6c81551-2f70-4732-9844-442c5de21d53:3', 'name': 'MI user task x2', 'status': 'COMPLETED', 'assignee': 'alice', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 50, 'dueDate': None, 'followUpDate': None, 'version': 3, 'createdAt': [2026, 345, 16, 45, 50, 922175000, 0, 0, 0], 'claimedAt': [2026, 345, 16, 45, 51, 490234000, 0, 0, 0], 'assignedAt': [2026, 345, 16, 45, 51, 490234000, 0, 0, 0], 'completedAt': [2026, 345, 16, 45, 51, 549365000, 0, 0, 0], 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "sutra.terminal",
+      "status": "PASS",
+      "detail": "instance_state.terminal_at"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

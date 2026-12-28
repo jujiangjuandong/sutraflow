@@ -1,0 +1,66 @@
+{
+  "scenario": "PAR-012",
+  "title": "parallel MI userTask",
+  "run_id": "par-012-20261211-160055-c52917e9",
+  "observations": {
+    "fb_wait": [
+      "MIUser",
+      "MIUser"
+    ],
+    "fb_after_one": [
+      "MIUser"
+    ]
+  },
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par012-mi-user-par.sutra -> dep-e02df353c4d3f8946ffaabac"
+    },
+    {
+      "name": "flowable.deploy_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "flowable.start_http",
+      "status": "PASS",
+      "detail": "HTTP 201"
+    },
+    {
+      "name": "fb.two_mi_tasks",
+      "status": "PASS",
+      "detail": "['MIUser', 'MIUser']"
+    },
+    {
+      "name": "fb.two_task_ids",
+      "status": "PASS",
+      "detail": "['0ddc7f6f-f57c-11f1-a7a6-0242ac110002', '0ddccd93-f57c-11f1-a7a6-0242ac110002']"
+    },
+    {
+      "name": "fb.one_task_left",
+      "status": "PASS",
+      "detail": "['MIUser']"
+    },
+    {
+      "name": "fb.ended",
+      "status": "PASS",
+      "detail": "404"
+    },
+    {
+      "name": "su.start_2xx",
+      "status": "FAIL",
+      "detail": "HTTP 500"
+    },
+    {
+      "name": "su.instance_found",
+      "status": "FAIL",
+      "detail": "iid=None"
+    }
+  ],
+  "result": "FAIL",
+  "failed_checks": [
+    "su.start_2xx",
+    "su.instance_found"
+  ]
+}

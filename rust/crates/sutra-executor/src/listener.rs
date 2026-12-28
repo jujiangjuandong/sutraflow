@@ -45,6 +45,12 @@ pub struct TokenEvent {
     /// current value, redacted like every other observability surface (see
     /// [`crate::audit_correlation`]). Filled only when the event is audited; empty otherwise.
     pub correlation: BTreeMap<String, String>,
+    /// The activity-instance identity of THIS activation (`<instance_id>:<activation_seq>`,
+    /// minted per node entry — see the SF02 execution-identity ADR). Two activations of the
+    /// same node (a loop re-entry, a multi-instance iteration) carry different ids; the id is
+    /// seeded from the persisted `sutra.activationSeq` high-water so it survives suspend /
+    /// resume and engine restart. `None` only on events minted outside a live pass.
+    pub activity_instance_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

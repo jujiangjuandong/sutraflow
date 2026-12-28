@@ -4,59 +4,74 @@ Source-level audit of Sutra v0.9.0 vs Flowable 8.0.0 semantics. Statuses per
 FLOWABLE8-PARITY-MATRIX.md. Priorities: P0 = blocks enterprise BPMN parity;
 P1 = required for production adoption; P2 = completeness; P3 = long-term.
 
-## P0 — Human Task Engine (SF03)
+## SF03 — Human Task Engine (core implementation complete; bounded gaps remain)
 
-**Finding.** `sutra-bpmn/src/model.rs:484` — `Node::UserTask { id, name,
-channels }` is a *wait state*: the token parks until a message arrives on a
-bound channel. There is **no task table** in `sutra-persistence/src/stores/`
-(no ACT_RU_TASK analogue): no assignee/owner/candidate users/groups, no
-claim/unclaim/assign/delegate/resolve/transfer/complete/reject, no task
-local variables, priority, due/follow-up dates, comments, attachments,
-identity links, todo/done queries, or task history.
+The original SF01 finding was that `userTask` only behaved as a channel
+wait state and had no managed task entity. SF03 closes that core gap.
 
-**Feasibility (good news).** The wait-state machinery already provides:
-durable park (`waiting_event`), correlation (`alias_index`), resume dispatch,
-instance state snapshots, audit events, RLS. A Human Task engine can be added
-as a **new store + task API + a task-aware resume path** without rewriting the
-token executor: model `userTask` gains optional human-task attributes; when
-present, park creates a `task` row bound to the waiting instance; completing
-the task emits the same resume signal a channel message would. Legacy
-channel-driven userTask keeps working unchanged (backward compatible).
+Implemented on `agent/sf03-a-human-task-entity`:
 
-**Design sketch.** `task` table (id, deployment_id, instance_id, execution/
-node ref, task_definition_key, assignee, owner, candidate_users/groups,
-priority, due_date, follow_up, local vars JSONB, status, tenant), identity
-links table, task history (append-only, audit DB), candidate-group resolution
-via Identity Provider SPI (new `sutra-identity-spi` crate — users/groups are
-external by principle §2.1). API: `/sutra/tasks/*` (query/claim/complete/…)
-mirroring Flowable TaskService semantics, not its REST paths.
+- Engine-database `human_task` entity with tenant, process/activity identity,
+  assignee/owner, candidates, status, priority, due/follow-up, and revision.
+- `<q:task>` BPMN binding, mutually exclusive with channel `<q:source>`.
+- Transactional create/complete/cancel integrated with the instance step commit.
+- Claim, unclaim, assign, delegate, resolve, complete, query, history,
+  comments, identity links, and task-variable API surfaces.
+- `TaskIdentityProvider` SPI, claims-only default, fail-closed authorization,
+  OIDC RS256 authentication, and TASK_* audit events.
+- Existing channel-driven UserTask wait behavior remains supported.
 
-## P0 — Multi-instance depth (SF04)
+Evidence: `docs/SF03-HT-PROBE-MATRIX.md`; HT01–HT24 were exercised
+against PostgreSQL 16.
 
-`MultiInstance` node exists (sequential flag, loopCardinality,
-loopDataInputRef collection, inputDataItem, FEEL completionCondition) but
-lacks: nrOfInstances/Active/Completed counters, element-variable scoping per
-instance, 会签/或签/顺序签 voting semantics, dynamic add/remove sign, sibling
-cancellation, per-instance variable isolation guarantees, idempotent
-completion. Dynamic MI execution semantics (Flowable creates/removes
-executions at runtime) must be verified against the token model before
-designing — SF04 starts with a semantic probe suite.
+Remaining gaps (do not claim complete Flowable parity):
 
-**Agent 00 executor findings (source-verified, SF01-R):**
+- Human-task storage currently has PostgreSQL-only migrations; MySQL/MariaDB
+  and SQL Server task-store parity is not implemented.
+- Attachments, due-date scheduler actions, and a standalone task-cancel
+  operation are not implemented.
+- The full external identity directory remains pluggable/partial behind
+  `TaskIdentityProvider` (K5/M23).
+- Multi-instance Human Task support is delivered by SF04 and tracked in the
+  following section, not an SF03 gap.
 
-- `sequential` is parsed (`sutra-bpmn/src/model.rs:560`,
-  `loader.rs:1685`) but **never reaches execution**: the `Node::MultiInstance`
-  arm destructures with `..` (`sutra-executor/src/executor.rs:1497-1504`) and
-  `run_multi_instance` has no sequential parameter (`executor.rs:4096-4105`).
-- `run_multi_instance` is a `for` loop calling `execute_inner` per iteration
-  (`executor.rs:4111-4123`) — there is **no concurrent execution fan-out**;
-  a parallel MI is silently serialized inside one token pass.
-- `execute_inner` (`executor.rs:4291-4328`) accepts only ServiceTask /
-  ScriptTask / ManualTask / CallActivity / SubProcess. `UserTask` hits the
-  `other =>` fatal arm — it **fails closed** (good) but means **no persisted
-  multi-instance human-task execution exists at all**. Any SF03 human-task
-  design must therefore introduce real per-instance activity identity first
-  (SF02-02), not assume the MI loop can host tasks.
+## SF04 — Multi-instance execution (core semantics implemented; bounded gaps remain)
+
+SF04 implements Option B from `docs/SF04-MULTI-INSTANCE-ADR.md`:
+waits are keyed by `(node_id, activity_instance_id)`, and the MI runtime
+record is persisted inside the existing instance snapshot. It does not add
+a second execution state machine.
+
+Verified core behavior:
+
+- Parallel and sequential MI with independent per-iteration activity identity.
+- AII-keyed multiple waits at the same BPMN node.
+- MI UserTask with one durable Human Task per iteration.
+- Collection-driven input via `loopDataInputRef` and typed
+  `inputDataItem` capture.
+- Live `nrOfInstances`, `nrOfActiveInstances`, and
+  `nrOfCompletedInstances` updates.
+- `completionCondition` early exit, including transactional cancellation
+  of outstanding MI UserTasks and wait resolution.
+- Mid-MI process restart and continuation.
+
+Evidence is recorded in `docs/SF04-PROBE-MATRIX.md`:
+PAR-011..PAR-015 and RESTART-MI. PAR-014 verifies collection input
+(19/19); PAR-015 verifies live counters and early exit (16/16).
+
+Remaining bounded gaps — do not claim parity until separately probed:
+
+- Voting semantics (会签/或签/顺序签) beyond BPMN completionCondition
+  (SF04-late).
+- Dynamic add/remove MI instances (SF05).
+- MI over CallActivity/SubProcess inner execution depth.
+- MI over message/timer catch inner activities.
+- Per-iteration timer-boundary scheduling and HT16 interaction.
+- `loopDataOutputRef` / output collection.
+
+The executor's `Parallel` MI represents concurrent BPMN execution instances
+and independent wait lifecycles. It is not a claim that each iteration is
+scheduled on a separate operating-system thread.
 
 ## P0 — Dynamic migration depth (SF05)
 

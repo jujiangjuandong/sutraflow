@@ -1,0 +1,69 @@
+{
+  "scenario": "HT19",
+  "title": "V1/V2 version isolation",
+  "run_id": "ht19-20261206-083950-71c645ad",
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "ht-probe-v2.sutra -> dep-690a17a6202c68ede0b0a816"
+    },
+    {
+      "name": "post_ht-main",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht19v1",
+      "status": "PASS",
+      "detail": "ht19v1-20261206083951-479c0af0"
+    },
+    {
+      "name": "post_ht-main-v2",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht19v2",
+      "status": "PASS",
+      "detail": "ht19v2-20261206083952-99669740"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=7ad71c35-7498-450e-83fc-1f1760b6dfd7"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=cf3a6a9f-a41c-42f5-b22a-ab4e46042d1c"
+    },
+    {
+      "name": "ht19.distinct_deployments",
+      "status": "PASS",
+      "detail": "dep-dd34f68cfabb5d3aeb0cc494 vs dep-690a17a6202c68ede0b0a816"
+    },
+    {
+      "name": "ht19.v1_row",
+      "status": "PASS",
+      "detail": "['8428dba1-3cb2-4bc5-88ce-6e9b21fb6ed4', 'OPEN', '', '', '1', '7ad71c35-7498-450e-83fc-1f1760b6dfd7', '7ad71c35-7498-450e-83fc-1f1760b6dfd7:2', 'ht']"
+    },
+    {
+      "name": "ht19.v2_row",
+      "status": "PASS",
+      "detail": "['70eb3388-fc33-4ef8-bfe9-96241e910ab3', 'OPEN', '', '', '1', 'cf3a6a9f-a41c-42f5-b22a-ab4e46042d1c', 'cf3a6a9f-a41c-42f5-b22a-ab4e46042d1c:2', 'ht']"
+    },
+    {
+      "name": "ht19.cross_dep_get_404",
+      "status": "PASS",
+      "detail": "HTTP 404"
+    },
+    {
+      "name": "ht19.both_complete",
+      "status": "PASS",
+      "detail": "v1=200 v2=200"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

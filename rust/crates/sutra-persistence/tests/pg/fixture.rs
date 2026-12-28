@@ -98,7 +98,7 @@ pub async fn fresh_pool_named() -> (PgPool, String) {
         .await
         .expect("admin connect");
     let db = format!("sutra_test_{}", DB_SEQ.fetch_add(1, Ordering::Relaxed));
-    sqlx::query(&format!("CREATE DATABASE {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
         .execute(&admin)
         .await
         .expect("create test database");
@@ -131,7 +131,7 @@ pub async fn fresh_audit_pool() -> PgPool {
         .await
         .expect("admin connect");
     let db = format!("sutra_test_{}", DB_SEQ.fetch_add(1, Ordering::Relaxed));
-    sqlx::query(&format!("CREATE DATABASE {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
         .execute(&admin)
         .await
         .expect("create test database");
@@ -170,27 +170,27 @@ pub async fn create_app_role(pool: &PgPool, tables: &[&str]) -> String {
     let role = format!("sutra_app_{}", ROLE_SEQ.fetch_add(1, Ordering::Relaxed));
     let n = std::process::id();
     let role = format!("{role}_{n}");
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD 'app' NOBYPASSRLS"
-    ))
+    )))
     .execute(pool)
     .await
     .expect("create app role");
-    sqlx::query(&format!("GRANT {role} TO CURRENT_USER"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("GRANT {role} TO CURRENT_USER")))
         .execute(pool)
         .await
         .expect("grant role");
     for table in tables {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {role}"
-        ))
+        )))
         .execute(pool)
         .await
         .expect("grant table");
         if *table == "audit_event" {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "GRANT USAGE, SELECT ON SEQUENCE audit_event_id_seq TO {role}"
-            ))
+            )))
             .execute(pool)
             .await
             .expect("grant the audit_event BIGSERIAL sequence");
@@ -198,10 +198,12 @@ pub async fn create_app_role(pool: &PgPool, tables: &[&str]) -> String {
         // `inbox_seen`'s policy reads the deployment → owner map (V305), so a role that can read
         // the table must be able to read the map too.
         if *table == "inbox_seen" {
-            sqlx::query(&format!("GRANT SELECT ON deployment_owner TO {role}"))
-                .execute(pool)
-                .await
-                .expect("grant the deployment_owner map inbox_seen's policy reads");
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "GRANT SELECT ON deployment_owner TO {role}"
+            )))
+            .execute(pool)
+            .await
+            .expect("grant the deployment_owner map inbox_seen's policy reads");
         }
     }
     role

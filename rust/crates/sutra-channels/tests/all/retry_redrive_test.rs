@@ -19,7 +19,7 @@ use sutra_bpmn::BpmnModelLoader;
 use sutra_channels::{
     AliasRecord, ChannelBinding, ChannelEngine, CodecRegistry, Diagnostic, DrainingSink,
     InboundChain, InstanceBridge, Namespace, OutboxEmission, SuspendedInstance, TimerWaitRecord,
-    ValidatorRegistry,
+    ValidatorRegistry, WaitKey,
 };
 use sutra_executor::{DeploymentId, TaskError, TaskRegistry, TimerFire, TokenExecutor};
 
@@ -126,14 +126,17 @@ impl InstanceBridge for FakeBridge {
         _deployment: &DeploymentId,
         _instance_id: &str,
         snapshot: &SuspendedInstance,
-        satisfied_wait_nodes: &[String],
+        satisfied_wait_nodes: &[WaitKey],
         _aliases: &[AliasRecord],
         timer_waits: &[TimerWaitRecord],
         _emissions: &[OutboxEmission],
     ) -> Result<(), Diagnostic> {
         self.reparks.borrow_mut().push(ObservedRepark {
             snapshot: snapshot.clone(),
-            satisfied_wait_nodes: satisfied_wait_nodes.to_vec(),
+            satisfied_wait_nodes: satisfied_wait_nodes
+                .iter()
+                .map(|w| w.node_id.clone())
+                .collect(),
             timer_waits: timer_waits.to_vec(),
         });
         Ok(())

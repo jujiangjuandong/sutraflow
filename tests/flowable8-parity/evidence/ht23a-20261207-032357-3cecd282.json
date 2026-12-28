@@ -1,0 +1,14 @@
+{
+  "scenario": "HT23a",
+  "title": "park tasks then SIGKILL engine",
+  "run_id": "ht23a-20261207-032357-3cecd282",
+  "checks": [
+    {
+      "name": "ht23.task_parked",
+      "status": "PASS",
+      "detail": "579dc25a-33eb-432f-88be-cb2e149bc25e iid=55104f96-1b8d-488b-a182-1d1a17af3deb"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

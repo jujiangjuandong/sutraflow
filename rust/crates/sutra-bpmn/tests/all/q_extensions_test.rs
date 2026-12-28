@@ -1229,3 +1229,127 @@ fn q_decode_on_implementation_task_is_refused() {
         assert_eq!(e.code, codes::PARSE_Q_DECODE_NOT_ON_DATA_TASK, "{task}");
     }
 }
+
+// ===== <q:task> managed human task (SF03-A) =====
+
+fn task_bpmn(task_attrs: &str, extra_user_task_inner: &str) -> String {
+    format!(
+        r#"<?xml version="1.0"?>
+        <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                          xmlns:q="urn:sutra:q:1.0">
+          <bpmn:process id="p1">
+            <bpmn:startEvent id="Start">
+              <bpmn:extensionElements>
+                <q:source channel="go"/>
+              </bpmn:extensionElements>
+            </bpmn:startEvent>
+            <bpmn:userTask id="Review" name="Review">
+              <bpmn:extensionElements>
+                {extra_user_task_inner}
+                {task_attrs}
+              </bpmn:extensionElements>
+            </bpmn:userTask>
+            <bpmn:endEvent id="End"/>
+            <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="Review"/>
+            <bpmn:sequenceFlow id="f2" sourceRef="Review" targetRef="End"/>
+          </bpmn:process>
+        </bpmn:definitions>"#
+    )
+}
+
+#[test]
+fn parses_user_task_with_task_binding() {
+    let bpmn = task_bpmn(
+        r#"<q:task assignee="${owner}" candidateUsers="ann,bob"
+                 candidateGroups="ops,${team}" priority="75"
+                 dueDate="2030-01-02T03:04:05Z" followUpDate="${followUp}"/>"#,
+        "",
+    );
+    let module = load(&bpmn).unwrap();
+    let process = module.process("p1").unwrap();
+    let sutra_bpmn::Node::UserTask { task, .. } = process.node("Review").unwrap() else {
+        panic!("Review should be a userTask");
+    };
+    let t = task.as_ref().expect("managed task binding");
+    assert_eq!(t.assignee.as_deref(), Some("${owner}"));
+    assert_eq!(t.candidate_users, vec!["ann", "bob"]);
+    assert_eq!(t.candidate_groups, vec!["ops", "${team}"]);
+    assert_eq!(t.priority.as_deref(), Some("75"));
+    assert_eq!(t.due_date.as_deref(), Some("2030-01-02T03:04:05Z"));
+    assert_eq!(t.follow_up_date.as_deref(), Some("${followUp}"));
+}
+
+#[test]
+fn user_task_without_task_binding_has_no_managed_task() {
+    let bpmn = task_bpmn("", "");
+    let module = load(&bpmn).unwrap();
+    let process = module.process("p1").unwrap();
+    let sutra_bpmn::Node::UserTask { task, channels, .. } = process.node("Review").unwrap() else {
+        panic!("Review should be a userTask");
+    };
+    assert!(task.is_none());
+    assert!(channels.is_empty());
+}
+
+#[test]
+fn task_binding_conflicts_with_source_channel() {
+    let bpmn = task_bpmn(
+        r#"<q:task assignee="ann"/>"#,
+        r#"<q:source channel="approve"/>"#,
+    );
+    assert_load_fails_with_code(&bpmn, codes::CONFIG_BPMN_TASK_SOURCE_CONFLICT);
+}
+
+#[test]
+fn task_binding_with_no_candidates_is_rejected() {
+    let bpmn = task_bpmn(r#"<q:task priority="50"/>"#, "");
+    assert_load_fails_with_code(&bpmn, codes::CONFIG_BPMN_TASK_NO_CANDIDATES);
+}
+
+#[test]
+fn task_binding_rejects_bad_priority() {
+    for p in ["101", "-1", "high", "${feel"] {
+        let bpmn = task_bpmn(&format!(r#"<q:task assignee="ann" priority="{p}"/>"#), "");
+        assert_load_fails_with_code(&bpmn, codes::CONFIG_BPMN_TASK_INVALID);
+    }
+}
+
+#[test]
+fn task_binding_rejects_bad_due_date() {
+    let bpmn = task_bpmn(r#"<q:task assignee="ann" dueDate="tomorrow-ish"/>"#, "");
+    assert_load_fails_with_code(&bpmn, codes::CONFIG_BPMN_TASK_INVALID);
+}
+
+#[test]
+fn task_binding_twice_is_rejected() {
+    let bpmn = task_bpmn(r#"<q:task assignee="ann"/><q:task assignee="bob"/>"#, "");
+    assert_load_fails_with_code(&bpmn, codes::CONFIG_BPMN_TASK_NOT_APPLICABLE);
+}
+
+#[test]
+fn task_binding_inside_embedded_subprocess_is_rejected() {
+    let bpmn = r#"<?xml version="1.0"?>
+        <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                          xmlns:q="urn:sutra:q:1.0">
+          <bpmn:process id="p1">
+            <bpmn:startEvent id="Start">
+              <bpmn:extensionElements>
+                <q:source channel="go"/>
+              </bpmn:extensionElements>
+            </bpmn:startEvent>
+            <bpmn:subProcess id="Sub">
+              <bpmn:userTask id="Review">
+                <bpmn:extensionElements>
+                  <q:task assignee="ann"/>
+                </bpmn:extensionElements>
+              </bpmn:userTask>
+              <bpmn:sequenceFlow id="sf1" sourceRef="Review" targetRef="SubEnd"/>
+              <bpmn:endEvent id="SubEnd"/>
+            </bpmn:subProcess>
+            <bpmn:endEvent id="End"/>
+            <bpmn:sequenceFlow id="f1" sourceRef="Start" targetRef="Sub"/>
+            <bpmn:sequenceFlow id="f2" sourceRef="Sub" targetRef="End"/>
+          </bpmn:process>
+        </bpmn:definitions>"#;
+    assert_load_fails_with_code(bpmn, codes::CONFIG_BPMN_TASK_NOT_APPLICABLE);
+}

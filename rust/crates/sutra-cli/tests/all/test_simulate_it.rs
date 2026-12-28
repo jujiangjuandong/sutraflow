@@ -69,7 +69,7 @@ fn create_database(name: &str) {
         let mut admin = PgConnection::connect(&db_url("postgres"))
             .await
             .expect("admin connect");
-        sqlx::raw_sql(&format!("CREATE DATABASE {name}"))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
             .execute(&mut admin)
             .await
             .expect("create database");

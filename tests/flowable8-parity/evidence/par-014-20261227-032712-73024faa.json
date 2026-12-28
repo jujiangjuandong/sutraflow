@@ -1,0 +1,8 @@
+{
+  "scenario": "PAR-014",
+  "title": "collection MI userTask",
+  "run_id": "par-014-20261227-032712-73024faa",
+  "checks": [],
+  "result": "PASS",
+  "failed_checks": []
+}

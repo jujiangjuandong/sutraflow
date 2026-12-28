@@ -1,0 +1,79 @@
+{
+  "scenario": "RESTART-MI",
+  "title": "engine restart mid sequential MI",
+  "run_id": "restart-mi-20261211-164643-a50b4104",
+  "checks": [
+    {
+      "name": "sutra.deploy_active",
+      "status": "PASS",
+      "detail": "par013-mi-user-seq.sutra -> dep-1375b73791be0f626a7290f2"
+    },
+    {
+      "name": "su.start_2xx",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "su.instance_found",
+      "status": "PASS",
+      "detail": "iid=e40832c2-49a2-4661-847e-cb1787431e88"
+    },
+    {
+      "name": "su.iter0_task",
+      "status": "PASS",
+      "detail": "[['c42d4c59-2a33-4f03-9b56-fd671e93e29a', 'OPEN', '', '', '1', 'e40832c2-49a2-4661-847e-cb1787431e88', 'e40832c2-49a2-4661-847e-cb1787431e88:2', 'parity']]"
+    },
+    {
+      "name": "su.complete_iter0",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': 'c42d4c59-2a33-4f03-9b56-fd671e93e29a', 'deployment': 'dep-1375b73791be0f626a7290f2', 'tenantId': 'parity', 'instanceId': 'e40832c2-49a2-4661-847e-cb1787431e88', 'processId': 'par013-mi-user-seq', 'processVersion': '1.0.0', 'nodeId': 'MIUser', 'activityInstanceId': 'e40832c2-49a2-4661-847e-cb1787431e88:2', 'name': 'MI review x2 sequential', 'status': 'COMPLETED', 'assignee': 'alice', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 50, 'dueDate': None, 'followUpDate': None, 'version': 3, 'createdAt': [2026, 345, 16, 46, 44, 23134000, 0, 0, 0], 'claimedAt': [2026, 345, 16, 46, 44, 409051000, 0, 0, 0], 'assignedAt': [2026, 345, 16, 46, 44, 409051000, 0, 0, 0], 'completedAt': [2026, 345, 16, 46, 44, 458047000, 0, 0, 0], 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "su.iter1_parked",
+      "status": "PASS",
+      "detail": "[('MIUser', 'e40832c2-49a2-4661-847e-cb1787431e88:3')]"
+    },
+    {
+      "name": "su.iter1_task_tenant",
+      "status": "PASS",
+      "detail": "[['34113b20-a7a0-4558-9864-e037186c3124', 'OPEN', '', '', '1', 'e40832c2-49a2-4661-847e-cb1787431e88', 'e40832c2-49a2-4661-847e-cb1787431e88:3', 'parity']]"
+    },
+    {
+      "name": "engine.pid",
+      "status": "PASS",
+      "detail": "pid=98933"
+    },
+    {
+      "name": "engine.back",
+      "status": "PASS",
+      "detail": "health live"
+    },
+    {
+      "name": "su.iter1_task_after_restart",
+      "status": "PASS",
+      "detail": "[['34113b20-a7a0-4558-9864-e037186c3124', 'OPEN', '', '', '1', 'e40832c2-49a2-4661-847e-cb1787431e88', 'e40832c2-49a2-4661-847e-cb1787431e88:3', 'parity']] vs aii1=e40832c2-49a2-4661-847e-cb1787431e88:3"
+    },
+    {
+      "name": "su.complete_iter1_after_restart",
+      "status": "PASS",
+      "detail": "HTTP 200 {'taskId': '34113b20-a7a0-4558-9864-e037186c3124', 'deployment': 'dep-1375b73791be0f626a7290f2', 'tenantId': 'parity', 'instanceId': 'e40832c2-49a2-4661-847e-cb1787431e88', 'processId': 'par013-mi-user-seq', 'processVersion': '1.0', 'nodeId': 'MIUser', 'activityInstanceId': 'e40832c2-49a2-4661-847e-cb1787431e88:3', 'name': 'MI review x2 sequential', 'status': 'COMPLETED', 'assignee': 'alice', 'owner': None, 'candidateUsers': ['ann', 'alice', 'bob'], 'candidateGroups': ['finance'], 'priority': 50, 'dueDate': None, 'followUpDate': None, 'version': 3, 'createdAt': [2026, 345, 16, 46, 44, 458047000, 0, 0, 0], 'claimedAt': [2026, 345, 16, 46, 46, 146151000, 0, 0, 0], 'assignedAt': [2026, 345, 16, 46, 46, 146151000, 0, 0, 0], 'completedAt': [2026, 345, 16, 46, 46, 211731000, 0, 0, 0], 'cancelledAt': None, 'cancelReason': None}"
+    },
+    {
+      "name": "su.terminal_after_restart",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "su.no_waits_left",
+      "status": "PASS",
+      "detail": "[]"
+    },
+    {
+      "name": "su.node_left_once",
+      "status": "PASS",
+      "detail": "['INSTANCE_STARTED', 'NODE_ENTERED:Start', 'NODE_LEFT:Start', 'NODE_ENTERED:MIUser', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_ENTERED:MIUser', 'INSTANCE_SUSPENDED', 'INSTANCE_RESUMED', 'NODE_LEFT:MIUser', 'NODE_ENTERED:End', 'NODE_LEFT:End', 'INSTANCE_COMPLETED', 'TASK_CREATED:MIUser', 'TASK_CLAIMED:MIUser', 'TASK_CREATED:MIUser', 'TASK_COMPLETED:MIUser', 'TASK_CLAIMED:MIUser', 'TASK_COMPLETED:MIUser']"
+    }
+  ],
+  "result": "PASS",
+  "failed_checks": []
+}

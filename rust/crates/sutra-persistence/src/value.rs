@@ -215,9 +215,10 @@ impl SnapshotValue {
             SnapshotValue::Boolean(b) => Json::Bool(*b),
             // `arbitrary_precision` is on workspace-wide, so the exact decimal text (and with it
             // the FEEL-visible scale of `100.00`) survives the JSON hop unrounded.
-            SnapshotValue::Number(n) => {
-                serde_json::Number::from_string_unchecked(canonical_decimal_string(n)).into()
-            }
+            SnapshotValue::Number(n) => canonical_decimal_string(n)
+                .parse::<serde_json::Number>()
+                .expect("canonical decimal string is a valid JSON number")
+                .into(),
             SnapshotValue::String(s) => Json::String(s.clone()),
             SnapshotValue::Date(s) => temporal_json(JSON_DATE, s),
             SnapshotValue::Time(s) => temporal_json(JSON_TIME, s),

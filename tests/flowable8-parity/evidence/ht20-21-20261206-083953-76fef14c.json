@@ -1,0 +1,52 @@
+{
+  "scenario": "HT20-21",
+  "title": "channel userTask coexistence + no bypass",
+  "run_id": "ht20-21-20261206-083953-76fef14c",
+  "checks": [
+    {
+      "name": "post_htl-start",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "instance_ht2021",
+      "status": "PASS",
+      "detail": "ht2021-20261206083953-47e86483"
+    },
+    {
+      "name": "task_row_appears",
+      "status": "PASS",
+      "detail": "iid=5b86ed7b-2a8a-4229-b1a9-d5ecdb171a59"
+    },
+    {
+      "name": "ht21.no_message_wait_on_managed",
+      "status": "FAIL",
+      "detail": "['Review|WAITING|MESSAGE']"
+    },
+    {
+      "name": "ht20.gate_is_message_wait",
+      "status": "PASS",
+      "detail": "['WaitGate|WAITING|MESSAGE']"
+    },
+    {
+      "name": "ht20.gate_mints_no_task",
+      "status": "PASS",
+      "detail": "[]"
+    },
+    {
+      "name": "ht20.gate_completes_via_channel",
+      "status": "PASS",
+      "detail": "HTTP 200"
+    },
+    {
+      "name": "ht20.loop_returns_to_task",
+      "status": "FAIL",
+      "detail": "None"
+    }
+  ],
+  "result": "FAIL",
+  "failed_checks": [
+    "ht21.no_message_wait_on_managed",
+    "ht20.loop_returns_to_task"
+  ]
+}

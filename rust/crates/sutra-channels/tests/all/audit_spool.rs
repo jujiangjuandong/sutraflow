@@ -35,6 +35,7 @@ pub(crate) fn event(sink: &str, seq: u32) -> AuditEvent {
         at: "2026-11-24T12:00:00Z".into(),
         event_type: "NODE_ENTERED".into(),
         node_id: Some("Start".into()),
+        activity_instance_id: Some("inst:1".into()),
         diagnostic_code: None,
         diagnostic_json: None,
         payload_json: "{}".into(),

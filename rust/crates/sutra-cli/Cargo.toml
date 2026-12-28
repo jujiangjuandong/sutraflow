@@ -99,7 +99,7 @@ kube = { version = "4", default-features = false, features = ["client", "config"
 k8s-openapi = { version = "0.28", default-features = false, features = ["latest"] }
 
 # Same sqlx line as sutra-persistence (the migrate library hands out PgConnection).
-sqlx = { version = "0.8", default-features = false, features = [
+sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",
     "postgres",
     "time",

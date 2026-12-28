@@ -303,7 +303,7 @@ pub async fn apply_migrations(conn: &mut PgConnection, scripts: &[MigrationScrip
             .begin()
             .await
             .map_err(PersistenceError::db("begin migration transaction"))?;
-        sqlx::raw_sql(&script.sql)
+        sqlx::raw_sql(sqlx::AssertSqlSafe(script.sql.as_str()))
             .execute(&mut *tx)
             .await
             .map_err(|e| script_failed(script, &e))?;
@@ -395,7 +395,7 @@ async fn apply_locked(conn: &mut PgConnection, script: &MigrationScript) -> Resu
         return Ok(false);
     }
     for statement in split_statements(&script.sql) {
-        sqlx::raw_sql(&statement)
+        sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
             .execute(&mut *conn)
             .await
             .map_err(|e| script_failed(script, &e))?;
@@ -485,15 +485,15 @@ mod tests {
 
         // The full shipped set: alias V1xx, audit V2xx, inbox V3xx, instance V4xx,
         // lease V5xx, outbox V6xx, channel V7xx, waitstate V8xx, deploy V10xx, subject V11xx,
-        // incident/dead-letter V12xx, crypto/data-key V13xx. No V9xx: coverage is not an
-        // engine-database subsystem any more (§7) — its DDL ships with `sutra-datastore` and is
-        // applied to the store the deployment declares.
+        // incident/dead-letter V12xx, crypto/data-key V13xx, human-task V15xx. No V9xx/V14xx:
+        // coverage is not an engine-database subsystem any more (§7) — its DDL ships with
+        // `sutra-datastore` and is applied to the store the deployment declares.
         assert_eq!(
             versions,
             vec![
-                101, 201, 202, 203, 204, 205, 206, 301, 304, 305, 306, 401, 402, 403, 404, 501,
-                601, 602, 603, 604, 605, 606, 701, 702, 801, 802, 1001, 1002, 1003, 1101, 1201,
-                1202, 1301
+                101, 201, 202, 203, 204, 205, 206, 207, 301, 304, 305, 306, 401, 402, 403, 404,
+                501, 601, 602, 603, 604, 605, 606, 701, 702, 801, 802, 1001, 1002, 1003, 1101,
+                1201, 1202, 1301, 1501, 1502
             ]
         );
         assert_eq!(scripts[0].description, "alias_index");
@@ -603,7 +603,7 @@ mod tests {
         let refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
         let scripts = collect_family(&refs, MigrationFamily::Audit).unwrap();
         let versions: Vec<i64> = scripts.iter().map(|s| s.version).collect();
-        assert_eq!(versions, vec![201, 202, 203, 204, 205, 206]);
+        assert_eq!(versions, vec![201, 202, 203, 204, 205, 206, 207]);
         assert!(is_audit_version(200) && is_audit_version(299));
         assert!(!is_audit_version(199) && !is_audit_version(300) && !is_audit_version(1201));
     }
@@ -616,9 +616,9 @@ mod tests {
         let engine = collect_family(&refs, MigrationFamily::Engine).unwrap();
         assert!(engine.iter().all(|s| !is_audit_version(s.version)));
         assert_eq!(
-            engine.len() + 6,
+            engine.len() + 7,
             all.len(),
-            "every script but the six audit ones"
+            "every script but the seven audit ones"
         );
         assert!(engine.windows(2).all(|w| w[0].version < w[1].version));
     }

@@ -43,7 +43,7 @@ use sutra_channels::{
     AliasRecord, ChannelEngine, CodecRegistry, DeferredAckListener, DeferredAckRegistry,
     DeploymentId, Diagnostic, DispatchOutcome, DrainingSink, FormatRegistry, InboundChain,
     InboundMessage, InstanceBridge, OutboxEmission, SuspendedInstance, TimerWaitRecord,
-    ValidatorRegistry,
+    ValidatorRegistry, WaitKey,
 };
 use sutra_executor::{TaskError, TaskRegistry, TokenExecutor};
 // Force-link the builtin formats so `CodecRegistry::with_builtins()` sees `raw-text` (the
@@ -223,7 +223,7 @@ impl InstanceBridge for ParkingBridge {
         _deployment: &DeploymentId,
         _instance_id: &str,
         _snapshot: &SuspendedInstance,
-        _satisfied_wait_nodes: &[String],
+        _satisfied_wait_nodes: &[WaitKey],
         _aliases: &[AliasRecord],
         _timer_waits: &[TimerWaitRecord],
         _emissions: &[OutboxEmission],
