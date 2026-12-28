@@ -1,20 +1,22 @@
-# SF04 Probe Matrix — multi-instance scenarios (PAR-012 …)
+# SF04 Probe Matrix — multi-instance scenarios (PAR-011 … PAR-015)
 
-Status: **RUN — both probes PASS** (2026-12-11, engine @ `999f7fd`+fixes,
-Flowable 8.0.0 vs sutra-engine + PostgreSQL 16). Implementation per
+Status: **CORE MI SEMANTICS VERIFIED** — PAR-011 through PAR-015 and RESTART-MI
+have committed PASS evidence from Flowable 8.0.0 vs sutra-engine + PostgreSQL 16.
+PAR-014/015 were executed 2026-12-27; earlier probes retain their original run dates.
+Implementation per
 `docs/SF04-MULTI-INSTANCE-ADR.md` (ADR-SF04-01, option B: activity-instance-
 keyed waits).
 
 Fixtures: `tests/flowable8-parity/sutra-packages/par012-mi-user-par`,
-`par013-mi-user-seq` (SutraFlow `.sutra` sources) and
-`tests/flowable8-parity/fixtures/par01{2,3}-*.bpmn20.xml` (Flowable).
-Driver: `runners/sf02_probes.py` `par012()`/`par013()`; restart verification:
+`par013-mi-user-seq`, `par014-mi-coll`, and `par015-mi-cc` (SutraFlow
+`.sutra` sources), with matching Flowable BPMN fixtures.
+Driver: `runners/sf02_probes.py` PAR-012..PAR-015; restart verification:
 `runners/restart_mi_check.py`.
 
 | Probe | Scenario | Flowable 8 expected | SutraFlow observed | Status |
 |---|---|---|---|---|
-| PAR-012 | Parallel MI (`isSequential=false`, `loopCardinality=2`) over a `<q:task>` userTask | 2 concurrent runtime tasks under the MI activity; each independently claimable/completable; instance parks on both; completing one leaves the other OPEN; `nrOfInstances=2`, `nrOfActive`/`nrOfCompleted` track per completion | 2 `human_task` rows with **distinct** `activity_instance_id`s (`<iid>:2`, `<iid>:3`), both OPEN, both `tenant_id='parity'`; 2 aii-keyed `waiting_event` rows; completing iteration 0 leaves iteration 1 parked; completing both reaches End; audit shows `NODE_ENTERED:MIUser` ×2, single `NODE_LEFT` | **PASS 22/22** — evidence `par-012-20261211-164344-bb3bd1e1.json` |
-| PAR-013 | Sequential MI (`isSequential=true`, `loopCardinality=2`) over a `<q:task>` userTask | exactly 1 active task at a time; iteration 2's task appears only after iteration 1 completes; strict serial order | exactly 1 parked iteration at a time; iteration 1's task/wait minted under a **new** aii only after iteration 0 completes; strict serial order; tenant anchor survives the resume/re-park | **PASS 17/17** — evidence `par-013-20261211-164351-20315275.json` |
+| PAR-012 | Parallel MI (`isSequential=false`, `loopCardinality=2`) over a `<q:task>` userTask | 2 concurrent runtime tasks under the MI activity; each independently claimable/completable; instance parks on both; completing one leaves the other OPEN; `nrOfInstances=2`, `nrOfActive`/`nrOfCompleted` track per completion | 2 `human_task` rows with **distinct** `activity_instance_id`s (`<iid>:2`, `<iid>:3`), both OPEN, both `tenant_id='parity'`; 2 aii-keyed `waiting_event` rows; completing iteration 0 leaves iteration 1 parked; completing both reaches End; audit shows `NODE_ENTERED:MIUser` ×2, single `NODE_LEFT` | **PASS 22/22** — latest regression evidence `par-012-20261227-034046-be417b21.json` |
+| PAR-013 | Sequential MI (`isSequential=true`, `loopCardinality=2`) over a `<q:task>` userTask | exactly 1 active task at a time; iteration 2's task appears only after iteration 1 completes; strict serial order | exactly 1 parked iteration at a time; iteration 1's task/wait minted under a **new** aii only after iteration 0 completes; strict serial order; tenant anchor survives the resume/re-park | **PASS 17/17** — latest regression evidence `par-013-20261227-034049-c776235e.json` |
 | PAR-014 | Collection-driven parallel MI (`loopDataInputRef` + `inputDataItem`, 3 elements) over a `<q:task>` userTask | one runtime task per collection element | 3 iterations fan out from `payload.items` (element bound as `item`, `loopCounter` implicit); 3 distinct aiis + managed tasks; completing two leaves the third parked; `NODE_ENTERED` ×3 / `NODE_LEFT` ×1 | **PASS 19/19** — evidence `par-014-20261227-033348-12e2f63a.json` |
 | PAR-015 | Parallel MI (`loopCardinality=3`) + `completionCondition` `nrOfCompletedInstances >= 1` over a `<q:task>` userTask | first real completion satisfies the condition → MI leaves → the 2 still-parked iterations' runtime tasks are deleted; instance ends | same early-exit: live `nrOf*` counters published while the MI is open (not only at finalize); completing 1 of 3 tasks → terminal; wait rows resolved; tasks = 1 `COMPLETED` + 2 `CANCELLED` in the same terminal commit; `NODE_ENTERED` ×3 / `NODE_LEFT` ×1 | **PASS 16/16** — evidence `par-015-20261227-034040-91ab8543.json` |
 
@@ -34,7 +36,7 @@ round-trip through the snapshot codec across a real process kill.
 |---|---|---|
 | PAR-009 (subprocess wait, explicit-unsupported) | PASS 12/12 | `par-009-20261211-164558-7ee79e10.json` |
 | PAR-010 (MI per-iteration identity) | PASS 14/14 | `par-010-20261211-164601-62f4badc.json` |
-| PAR-011 (MI userTask, was EXPLICIT-UNSUPPORTED) | **PASS 11/11 — upgraded to PARITY** | `par-011-20261211-164550-89e9d14d.json` |
+| PAR-011 (MI userTask, was EXPLICIT-UNSUPPORTED) | **PASS 11/11 — upgraded to PARITY** | `par-011-20261227-034044-59702deb.json` |
 | HT suite (SF03 human-task probes) | 15/15 driver groups PASS | `ht*-20261211-1620*.json` |
 
 ## Bugs found and fixed by these probes
@@ -57,7 +59,7 @@ round-trip through the snapshot codec across a real process kill.
    anchor on every suspended snapshot — rolling-upgrade safe because older
    readers ignore unknown `sutra.*` keys.
 
-## Still open (ADR-SF04-01 §8 non-goals / §9 leftovers)
+## Remaining gaps (not implied to be supported by the probes)
 
 - Voting semantics （会签/或签/顺序签） beyond `completionCondition` — SF04-late.
   `completionCondition` itself is verified by PAR-015 (16/16 PASS) including the
