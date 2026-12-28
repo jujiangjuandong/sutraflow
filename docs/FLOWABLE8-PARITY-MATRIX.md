@@ -209,7 +209,7 @@ ACCEPTED_DIVERGENCE 2 · INCOMPATIBLE 0 · BLOCKED 0
 
 Historical SF01 headline gaps (superseded by the SF03/SF04 updates below): Human Task entity, Multi-instance execution depth, migration depth, and signal/conditional events.
 
-## SF03 delta (2026-12-08, branch `agent/sf03-a-human-task-entity`)
+## Historical SF03 delta (2026-12-08; SF04 updates follow)
 
 Rows changed since the SF01 baseline above: **C0, C1, C12, C13** MISSING →
 SUPPORTED (24/24 live HT probes, real PostgreSQL 16 + RS256 OIDC);
