@@ -719,6 +719,57 @@ async fn multi_instance_scope_restores_outer_variables_and_binds_null_items() {
     );
 }
 
+#[tokio::test]
+async fn multi_instance_scope_removes_variables_introduced_only_inside_scope() {
+    let bpmn = r#"<?xml version="1.0"?>
+      <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+        <bpmn:process id="p1">
+          <bpmn:startEvent id="S"/>
+          <bpmn:serviceTask id="MI" implementation="${tick}">
+            <bpmn:multiInstanceLoopCharacteristics isSequential="true">
+              <bpmn:loopCardinality>2</bpmn:loopCardinality>
+            </bpmn:multiInstanceLoopCharacteristics>
+          </bpmn:serviceTask>
+          <bpmn:serviceTask id="Observe" implementation="${capture}"/>
+          <bpmn:endEvent id="E"/>
+          <bpmn:sequenceFlow id="f1" sourceRef="S" targetRef="MI"/>
+          <bpmn:sequenceFlow id="f2" sourceRef="MI" targetRef="Observe"/>
+          <bpmn:sequenceFlow id="f3" sourceRef="Observe" targetRef="E"/>
+        </bpmn:process>
+      </bpmn:definitions>"#;
+    let process = proc(bpmn, "p1");
+    let observed: Rc<RefCell<Vec<Vec<FeelValue>>>> = Rc::default();
+    let out = Rc::clone(&observed);
+    let registry = TaskRegistry::new()
+        .register("tick", |_, _| ok_map(&[]))
+        .register("capture", move |_, ctx| {
+            out.borrow_mut().push(vec![
+                ctx.variable("loopCounter").cloned().unwrap_or(FeelValue::Null),
+                ctx.variable("nrOfInstances").cloned().unwrap_or(FeelValue::Null),
+                ctx.variable("nrOfActiveInstances").cloned().unwrap_or(FeelValue::Null),
+                ctx.variable("nrOfCompletedInstances").cloned().unwrap_or(FeelValue::Null),
+            ]);
+            ok_map(&[])
+        });
+
+    TokenExecutor::builder(registry)
+        .build()
+        .execute_sync(&process, vars(&[]))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        observed.borrow().as_slice(),
+        &[vec![
+            FeelValue::Null,
+            FeelValue::Null,
+            FeelValue::Null,
+            FeelValue::Null,
+        ]],
+        "MI-only variables must be removed after the MI scope leaves"
+    );
+}
+
 // ---- StandardLoopTest --------------------------------------------------------------
 
 fn looped_task(characteristics: &str) -> String {
