@@ -4469,6 +4469,17 @@ impl TokenExecutor {
                     outer_vars,
                 },
             );
+            // Parallel MI creates its full set of child executions at entry. Mark the
+            // complete fan-out active before running the first inner activity so that
+            // inner expressions and completion conditions observe Flowable-compatible
+            // nrOfActiveInstances even when an inner activity completes synchronously.
+            if !sequential {
+                if let Some(rec) = state.mi_records.get_mut(id) {
+                    for iteration in &mut rec.iterations {
+                        iteration.started = true;
+                    }
+                }
+            }
             self.mi_publish_counts(id, state);
         }
         let done = self
