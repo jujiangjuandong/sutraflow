@@ -673,11 +673,19 @@ async fn multi_instance_scope_restores_outer_variables_and_binds_null_items() {
         })
         .register("capture", move |_, ctx| {
             outer_out.borrow_mut().push(vec![
-                ctx.variable("loopCounter").cloned().unwrap_or(FeelValue::Null),
+                ctx.variable("loopCounter")
+                    .cloned()
+                    .unwrap_or(FeelValue::Null),
                 ctx.variable("entry").cloned().unwrap_or(FeelValue::Null),
-                ctx.variable("nrOfInstances").cloned().unwrap_or(FeelValue::Null),
-                ctx.variable("nrOfActiveInstances").cloned().unwrap_or(FeelValue::Null),
-                ctx.variable("nrOfCompletedInstances").cloned().unwrap_or(FeelValue::Null),
+                ctx.variable("nrOfInstances")
+                    .cloned()
+                    .unwrap_or(FeelValue::Null),
+                ctx.variable("nrOfActiveInstances")
+                    .cloned()
+                    .unwrap_or(FeelValue::Null),
+                ctx.variable("nrOfCompletedInstances")
+                    .cloned()
+                    .unwrap_or(FeelValue::Null),
             ]);
             ok_map(&[])
         });
@@ -799,8 +807,8 @@ async fn parallel_multi_instance_marks_full_fanout_active_before_inner_execution
 
     assert_eq!(
         observed.borrow().as_slice(),
-        &[num(3), num(3), num(3)],
-        "parallel MI creates all child executions before the first inner activity runs"
+        &[num(3), num(2), num(1)],
+        "the full parallel fan-out is active before the first inner activity; each synchronous completion then decrements the active count"
     );
 }
 
