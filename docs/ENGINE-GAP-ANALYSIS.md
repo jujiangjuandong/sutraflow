@@ -42,52 +42,43 @@ attachments, task-due scheduler actions, standalone task-cancel verb,
 multi-instance human tasks (D9 — still fails closed), and a full external
 directory behind the IdP SPI (K5/M23 PARTIAL).
 
-## P0 — Multi-instance depth (SF04)
+## SF04 — Multi-instance execution (core semantics implemented; bounded gaps remain)
 
-`MultiInstance` node exists (sequential flag, loopCardinality,
-loopDataInputRef collection, inputDataItem, FEEL completionCondition) but
-lacks: nrOfInstances/Active/Completed counters, element-variable scoping per
-instance, 会签/或签/顺序签 voting semantics, dynamic add/remove sign, sibling
-cancellation, per-instance variable isolation guarantees, idempotent
-completion. Dynamic MI execution semantics (Flowable creates/removes
-executions at runtime) must be verified against the token model before
-designing — SF04 starts with a semantic probe suite.
+SF04 implements Option B from `docs/SF04-MULTI-INSTANCE-ADR.md`:
+waits are keyed by `(node_id, activity_instance_id)`, and the MI runtime
+record is persisted inside the existing instance snapshot. It does not add
+a second execution state machine.
 
-**Agent 00 executor findings (source-verified, SF01-R):**
+Verified core behavior:
 
-- `sequential` is parsed (`sutra-bpmn/src/model.rs:560`,
-  `loader.rs:1685`) but **never reaches execution**: the `Node::MultiInstance`
-  arm destructures with `..` (`sutra-executor/src/executor.rs:1497-1504`) and
-  `run_multi_instance` has no sequential parameter (`executor.rs:4096-4105`).
-- `run_multi_instance` is a `for` loop calling `execute_inner` per iteration
-  (`executor.rs:4111-4123`) — there is **no concurrent execution fan-out**;
-  a parallel MI is silently serialized inside one token pass.
-- `execute_inner` (`executor.rs`) accepts only ServiceTask /
-  ScriptTask / ManualTask / CallActivity / SubProcess. `UserTask` hits the
-  `other =>` fatal arm — it **fails closed** (good) but means **no persisted
-  multi-instance human-task execution exists at all**. Any SF03 human-task
-  design must therefore introduce real per-instance activity identity first
-  (SF02-02), not assume the MI loop can host tasks.
+- Parallel and sequential MI with independent per-iteration activity identity.
+- AII-keyed multiple waits at the same BPMN node.
+- MI UserTask with one durable Human Task per iteration.
+- Collection-driven input via `loopDataInputRef` and typed
+  `inputDataItem` capture.
+- Live `nrOfInstances`, `nrOfActiveInstances`, and
+  `nrOfCompletedInstances` updates.
+- `completionCondition` early exit, including transactional cancellation
+  of outstanding MI UserTasks and wait resolution.
+- Mid-MI process restart and continuation.
 
-**SF04-A update (2026-12-09):** design accepted-for-implementation in
-`docs/SF04-MULTI-INSTANCE-ADR.md`. Core decision: the wait frontier becomes
-`(node_id, activity_instance_id)`-keyed (the `waiting_event` activity column
-deferred in SF02-B §6 is now required — MI is its consumer), an MI runtime
-record lives in the snapshot, and parallel MI fans out N independently
-parkable iterations. `sequential` becomes honored via `max_active = 1` on the
-same record. Still open per the ADR: dynamic add/remove (SF05), voting
-semantics, LoopDataOutputRef.
+Evidence is recorded in `docs/SF04-PROBE-MATRIX.md`:
+PAR-011..PAR-015 and RESTART-MI. PAR-014 verifies collection input
+(19/19); PAR-015 verifies live counters and early exit (16/16).
 
-**SF02-B update (2026-12-04):** `activity_instance_id` now exists — every
-node activation mints `<instance_id>:<activation_seq>`, each MI/loop
-iteration reports its own `NODE_ENTERED`/`NODE_LEFT` under a distinct id
-(PAR-010 parity: 3+2 vs Flowable), and the id persists through the snapshot
-(`sutra.activationSeq`, `sutra.waitAct.*`), audit spool/SQL/OTel. Still
-open: `sequential` remains parsed-but-unwired (all iterations still run
-inline serially — no concurrent fan-out), `waiting_event` carries no
-activity column yet, and MI `userTask`/`receiveTask`/catch-event loops are
-rejected at load (`SUTRA.CONFIG.BPMN.UNSUPPORTED_ELEMENT`) rather than
-parked.
+Remaining bounded gaps — do not claim parity until separately probed:
+
+- Voting semantics (会签/或签/顺序签) beyond BPMN completionCondition
+  (SF04-late).
+- Dynamic add/remove MI instances (SF05).
+- MI over CallActivity/SubProcess inner execution depth.
+- MI over message/timer catch inner activities.
+- Per-iteration timer-boundary scheduling and HT16 interaction.
+- `loopDataOutputRef` / output collection.
+
+The executor's `Parallel` MI represents concurrent BPMN execution instances
+and independent wait lifecycles. It is not a claim that each iteration is
+scheduled on a separate operating-system thread.
 
 ## P0 — Dynamic migration depth (SF05)
 
