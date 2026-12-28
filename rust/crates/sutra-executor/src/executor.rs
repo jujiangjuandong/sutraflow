@@ -4406,9 +4406,10 @@ impl TokenExecutor {
                 );
                 if let Some(items) = &collection {
                     if let Some(item) = items.get(i) {
-                        if !item.is_null() {
-                            vars.insert(item_var.to_string(), mi_value_to_json(item));
-                        }
+                        // A null collection element is still an element. Bind it explicitly
+                        // so an outer variable with the same name cannot bleed into this
+                        // iteration.
+                        vars.insert(item_var.to_string(), mi_value_to_json(item));
                     }
                 }
                 iterations.push(MiIteration {
