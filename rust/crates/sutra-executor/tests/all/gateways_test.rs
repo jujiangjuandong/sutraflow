@@ -639,6 +639,86 @@ async fn a_loop_over_an_absent_collection_fails_rather_than_silently_doing_nothi
     assert_eq!(*counter.borrow(), 0, "and nothing ran");
 }
 
+#[tokio::test]
+async fn multi_instance_scope_restores_outer_variables_and_binds_null_items() {
+    let bpmn = r#"<?xml version="1.0"?>
+      <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+        <bpmn:process id="p1">
+          <bpmn:startEvent id="S"/>
+          <bpmn:serviceTask id="MI" implementation="${tick}">
+            <bpmn:multiInstanceLoopCharacteristics isSequential="true">
+              <bpmn:loopDataInputRef>items</bpmn:loopDataInputRef>
+              <bpmn:inputDataItem name="entry"/>
+            </bpmn:multiInstanceLoopCharacteristics>
+          </bpmn:serviceTask>
+          <bpmn:serviceTask id="Observe" implementation="${capture}"/>
+          <bpmn:endEvent id="E"/>
+          <bpmn:sequenceFlow id="f1" sourceRef="S" targetRef="MI"/>
+          <bpmn:sequenceFlow id="f2" sourceRef="MI" targetRef="Observe"/>
+          <bpmn:sequenceFlow id="f3" sourceRef="Observe" targetRef="E"/>
+        </bpmn:process>
+      </bpmn:definitions>"#;
+    let process = proc(bpmn, "p1");
+
+    let seen_items: Rc<RefCell<Vec<FeelValue>>> = Rc::default();
+    let seen_outer: Rc<RefCell<Vec<Vec<FeelValue>>>> = Rc::default();
+    let items_out = Rc::clone(&seen_items);
+    let outer_out = Rc::clone(&seen_outer);
+    let registry = TaskRegistry::new()
+        .register("tick", move |_, ctx| {
+            items_out
+                .borrow_mut()
+                .push(ctx.variable("entry").cloned().unwrap_or(FeelValue::Null));
+            ok_map(&[])
+        })
+        .register("capture", move |_, ctx| {
+            outer_out.borrow_mut().push(vec![
+                ctx.variable("loopCounter").cloned().unwrap_or(FeelValue::Null),
+                ctx.variable("entry").cloned().unwrap_or(FeelValue::Null),
+                ctx.variable("nrOfInstances").cloned().unwrap_or(FeelValue::Null),
+                ctx.variable("nrOfActiveInstances").cloned().unwrap_or(FeelValue::Null),
+                ctx.variable("nrOfCompletedInstances").cloned().unwrap_or(FeelValue::Null),
+            ]);
+            ok_map(&[])
+        });
+
+    TokenExecutor::builder(registry)
+        .build()
+        .execute_sync(
+            &process,
+            vars(&[
+                (
+                    "items",
+                    FeelValue::List(vec![FeelValue::Null, string("beta")]),
+                ),
+                ("loopCounter", num(99)),
+                ("entry", string("outer-entry")),
+                ("nrOfInstances", num(77)),
+                ("nrOfActiveInstances", num(66)),
+                ("nrOfCompletedInstances", num(55)),
+            ]),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        seen_items.borrow().as_slice(),
+        &[FeelValue::Null, string("beta")],
+        "a null collection element must shadow, not inherit, the outer item variable"
+    );
+    assert_eq!(
+        seen_outer.borrow().as_slice(),
+        &[vec![
+            num(99),
+            string("outer-entry"),
+            num(77),
+            num(66),
+            num(55),
+        ]],
+        "MI-local loop variables and counters must restore their outer values on leave"
+    );
+}
+
 // ---- StandardLoopTest --------------------------------------------------------------
 
 fn looped_task(characteristics: &str) -> String {
