@@ -1,7 +1,7 @@
 # ADR-SF04-01 — Multi-Instance Execution Semantics
 
-Status: **proposed** (SF04-A deliverable; implementation is SF04-B+ scope)
-Date: 2026-12-09
+Status: **ACCEPTED / IMPLEMENTED** (SF04-A decision; SF04-B implementation; SF04 Closure verification in progress)
+Date: 2026-12-09; implementation evidence updated 2026-12-28
 Evidence: `docs/FLOWABLE8-PARITY-MATRIX.md` §D, `docs/ENGINE-GAP-ANALYSIS.md`
 §P0-MI, `docs/SF02-EXECUTION-IDENTITY-ADR.md`,
 `rust/crates/sutra-executor/src/executor.rs`,
@@ -159,14 +159,25 @@ Inside the MI scope (local, not visible outside — Flowable parity):
 | `nrOfActive` | currently-running iterations |
 | `nrOfCompleted` | finished iterations |
 
-Implementation: an **MI runtime record** persisted in the snapshot
-(`sutra.mi.<miNodeId>` section): `{iterations: [{aii, element_ref, state:
-Pending|Active|Completed|Terminated}], nrOf*, completion_condition}`.
-Iteration element values are *referenced*, not copied — the collection lives
-in process variables; the record stores the index (and the resolved element
-is re-read on each activation, so a `@transient` element cannot silently
-vanish mid-MI — it is captured into the record at fan-out instead; see open
-question Q2).
+Implementation: an **MI runtime record** is persisted in the instance
+snapshot under `sutra.mi.<miNodeId>`. Each iteration stores its index, its
+activity-instance identity, typed scoped variables, and started/done/completed
+flags. The record also stores the resolved total and real-completion count.
+The `started` flag is backward-compatible (`serde(default)`) and ensures
+`nrOfActiveInstances` includes an iteration while its inner activity's
+expressions execute.
+
+Collection elements are captured as typed values in each iteration record at
+MI entry, rather than re-resolved by index on every activation. This keeps
+the iteration input stable across suspend/resume and avoids depending on a
+transient source variable remaining available after a park.
+
+The MI scope shadows `loopCounter`, the configured `inputDataItem`, and
+`nrOfInstances` / `nrOfActiveInstances` / `nrOfCompletedInstances`.
+The record retains any pre-existing outer values (including explicit null)
+and restores them, or removes newly introduced names, when the MI leaves.
+Nested MI therefore restores its parent's scoped values instead of leaking
+the inner MI's last iteration values.
 
 Sequential MI is the same record with `max_active = 1`: iteration i+1 is
 activated only when iteration i completes — preserving today's observable
@@ -229,23 +240,29 @@ i terminates the MI exactly as parallel does.
   the SF02-R02 explicit-failure posture until proven.
 - LoopDataOutputRef / output collection — not modeled today; remains absent.
 
-## 9. Open questions for implementation (SF04-B)
+## 9. Decision closure and remaining question
 
-- **Q1 — snapshot format**: `waiting_nodes: Vec<String>` →
-  `Vec<WaitRef{node_id, aii}>`. Old snapshots (pre-SF04) carry bare node ids;
-  resume must read both (aii = the `sutra.waitAct.<node>` binding, which is
-  1:1 for legacy waits). Version the snapshot or dual-read?
-- **Q2 — element capture**: store element *values* in the MI record (snapshot
-  size cost, bounded by collection size) vs index-only (re-resolve risks a
-  `@transient` element vanishing). Leaning index + capture-on-fan-out for
-  `@transient` sources.
-- **Q3 — `waiting_event` NULL aii**: legacy rows and non-MI waits — do they
-  get aii backfilled (every park already mints one via `park_fresh`) or stay
-  NULL with COALESCE semantics? Backfill is cleaner; NULL only for rows
-  written by pre-SF04 binaries during rolling upgrade.
-- **Q4 — timer boundary per iteration**: `timer_schedule` row per
-  `(boundary, aii)` vs per synthetic host — decide with the boundary-event
-  owner; must not regress HT16 (interrupting timer ↔ task consistency).
+- **Q1 — wait-frontier representation: RESOLVED.** Option B is implemented:
+  `waiting_event.activity_instance_id` is part of the V806 primary key;
+  the snapshot stores a node-to-ordered-AII-list binding under
+  `sutra.waitAct.<nodeId>`. Pre-SF04 snapshots remain readable; the empty
+  string is the legacy unscoped wait sentinel. PostgreSQL, MySQL/MariaDB and
+  SQL Server migration scripts are present.
+- **Q2 — collection element capture: RESOLVED.** The collection is resolved
+  once at MI entry and each element is stored as a typed value in its
+  iteration's `vars` record. The executor does not re-resolve the collection
+  on each resumed iteration.
+- **Q3 — legacy wait identity: RESOLVED.** V806 adds a non-null
+  `activity_instance_id` with the empty-string legacy sentinel and expands
+  the key to `(deployment_id, instance_id, node_id, activity_instance_id)`.
+  Re-park reconciliation removes only a still-WAITING legacy sentinel row
+  when the corresponding scoped wait is written; resolved legacy rows remain
+  history.
+- **Q4 — timer boundary per iteration: OPEN.** A dedicated design and probe
+  are still required for `timer_schedule` identity per
+  `(boundary, activity_instance_id)`, including restart and the HT16
+  interrupting-timer/task consistency case. Do not claim per-iteration
+  boundary-timer parity until this is implemented and verified.
 
 ## 10. Acceptance hooks (what "done" looks like)
 
@@ -253,10 +270,13 @@ i terminates the MI exactly as parallel does.
   sequential MI shows strict serial order — both with per-iteration aii.
 - New PAR-012: MI userTask ×2 → two `human_task` rows, distinct aii,
   independent claim/complete; completing one leaves the other OPEN.
-- New PAR-013: `completionCondition` early-exit terminates remaining
-  iterations (tasks CANCELLED, history shows termination).
-- nrOf* variables observable in FEEL inside the MI scope and correct at
-  every step.
+- PAR-013: sequential MI UserTask starts exactly one task per iteration.
+- PAR-014: collection-driven parallel MI creates one task per element and
+  preserves independent AII waits (19/19 PASS).
+- PAR-015: live `nrOf*` counters drive `completionCondition`; early exit
+  cancels remaining tasks and resolves their waits atomically (16/16 PASS).
+- PAR-011/012 and RESTART-MI: MI UserTask identity, independent completion,
+  and restart recovery are verified by committed evidence.
 - Restart mid-MI: all parked iterations resume independently; zero orphan
   waits (HT23-style sweep extended to aii pairs).
 - Cancel mid-MI: every iteration's task/wait swept in one commit.
