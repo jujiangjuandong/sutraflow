@@ -4,43 +4,36 @@ Source-level audit of Sutra v0.9.0 vs Flowable 8.0.0 semantics. Statuses per
 FLOWABLE8-PARITY-MATRIX.md. Priorities: P0 = blocks enterprise BPMN parity;
 P1 = required for production adoption; P2 = completeness; P3 = long-term.
 
-## P0 — Human Task Engine (SF03)
+## SF03 — Human Task Engine (core implementation complete; bounded gaps remain)
 
-**Finding.** `sutra-bpmn/src/model.rs:484` — `Node::UserTask { id, name,
-channels }` is a *wait state*: the token parks until a message arrives on a
-bound channel. There is **no task table** in `sutra-persistence/src/stores/`
-(no ACT_RU_TASK analogue): no assignee/owner/candidate users/groups, no
-claim/unclaim/assign/delegate/resolve/transfer/complete/reject, no task
-local variables, priority, due/follow-up dates, comments, attachments,
-identity links, todo/done queries, or task history.
+The original SF01 finding was that `userTask` only behaved as a channel
+wait state and had no managed task entity. SF03 closes that core gap.
 
-**Feasibility (good news).** The wait-state machinery already provides:
-durable park (`waiting_event`), correlation (`alias_index`), resume dispatch,
-instance state snapshots, audit events, RLS. A Human Task engine can be added
-as a **new store + task API + a task-aware resume path** without rewriting the
-token executor: model `userTask` gains optional human-task attributes; when
-present, park creates a `task` row bound to the waiting instance; completing
-the task emits the same resume signal a channel message would. Legacy
-channel-driven userTask keeps working unchanged (backward compatible).
+Implemented on `agent/sf03-a-human-task-entity`:
 
-**Design sketch.** `task` table (id, deployment_id, instance_id, execution/
-node ref, task_definition_key, assignee, owner, candidate_users/groups,
-priority, due_date, follow_up, local vars JSONB, status, tenant), identity
-links table, task history (append-only, audit DB), candidate-group resolution
-via Identity Provider SPI (new `sutra-identity-spi` crate — users/groups are
-external by principle §2.1). API: `/sutra/tasks/*` (query/claim/complete/…)
-mirroring Flowable TaskService semantics, not its REST paths.
+- Engine-database `human_task` entity with tenant, process/activity identity,
+  assignee/owner, candidates, status, priority, due/follow-up, and revision.
+- `<q:task>` BPMN binding, mutually exclusive with channel `<q:source>`.
+- Transactional create/complete/cancel integrated with the instance step commit.
+- Claim, unclaim, assign, delegate, resolve, complete, query, history,
+  comments, identity links, and task-variable API surfaces.
+- `TaskIdentityProvider` SPI, claims-only default, fail-closed authorization,
+  OIDC RS256 authentication, and TASK_* audit events.
+- Existing channel-driven UserTask wait behavior remains supported.
 
-**SF03 update (2026-12-08):** implemented on `agent/sf03-a-human-task-entity`
-as designed — `human_task` table in the engine DB (not a separate identity
-crate; the SPI is `TaskIdentityProvider` in `sutra-engine`, `inventory`-
-pluggable with a claims-only default), `<q:task>` binding on `userTask`,
-task lifecycle in the step-commit transaction, deployment-scoped
-`/deployments/{d}/tasks/*` API, TASK_* audit events. 24/24 live probes pass
-on PostgreSQL 16 (`docs/SF03-HT-PROBE-MATRIX.md`). Still open vs Flowable:
-attachments, task-due scheduler actions, standalone task-cancel verb,
-multi-instance human tasks (D9 — still fails closed), and a full external
-directory behind the IdP SPI (K5/M23 PARTIAL).
+Evidence: `docs/SF03-HT-PROBE-MATRIX.md`; HT01–HT24 were exercised
+against PostgreSQL 16.
+
+Remaining gaps (do not claim complete Flowable parity):
+
+- Human-task storage currently has PostgreSQL-only migrations; MySQL/MariaDB
+  and SQL Server task-store parity is not implemented.
+- Attachments, due-date scheduler actions, and a standalone task-cancel
+  operation are not implemented.
+- The full external identity directory remains pluggable/partial behind
+  `TaskIdentityProvider` (K5/M23).
+- Multi-instance Human Task support is delivered by SF04 and tracked in the
+  following section, not an SF03 gap.
 
 ## SF04 — Multi-instance execution (core semantics implemented; bounded gaps remain)
 
