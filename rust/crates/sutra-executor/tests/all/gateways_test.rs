@@ -770,6 +770,40 @@ async fn multi_instance_scope_removes_variables_introduced_only_inside_scope() {
     );
 }
 
+#[tokio::test]
+async fn parallel_multi_instance_marks_full_fanout_active_before_inner_execution() {
+    let process = proc(
+        &mi_process(
+            r#"<bpmn:multiInstanceLoopCharacteristics isSequential="false">
+                 <bpmn:loopCardinality>3</bpmn:loopCardinality>
+               </bpmn:multiInstanceLoopCharacteristics>"#,
+        ),
+        "p1",
+    );
+    let observed: Rc<RefCell<Vec<FeelValue>>> = Rc::default();
+    let out = Rc::clone(&observed);
+    let registry = TaskRegistry::new().register("tick", move |_, ctx| {
+        out.borrow_mut().push(
+            ctx.variable("nrOfActiveInstances")
+                .cloned()
+                .unwrap_or(FeelValue::Null),
+        );
+        ok_map(&[])
+    });
+
+    TokenExecutor::builder(registry)
+        .build()
+        .execute_sync(&process, vars(&[]))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        observed.borrow().as_slice(),
+        &[num(3), num(3), num(3)],
+        "parallel MI creates all child executions before the first inner activity runs"
+    );
+}
+
 // ---- StandardLoopTest --------------------------------------------------------------
 
 fn looped_task(characteristics: &str) -> String {
