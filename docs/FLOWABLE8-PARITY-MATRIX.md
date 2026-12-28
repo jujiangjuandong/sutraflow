@@ -1,10 +1,10 @@
 # Flowable 8 Parity Matrix (SF01–SF04)
 
 Reference: Flowable `8.0.0` @ `0779d68e5a3385b74d8acb8bc37901ff54513249`.
-Subject: Sutra upstream `v0.9.0` @ `1f6dbb9322691c8a1754f25befe2f37c9aaa0567`;
-SF03 rows updated against branch `agent/sf03-a-human-task-entity` @ `d5050ee`
-(see `docs/SF03-HUMAN-TASK-ADR.md`, `docs/SF03-HT-PROBE-MATRIX.md`;
-PAR-001…011 + HT01–HT24 re-verified live 2026-12-11 on real PostgreSQL 16).
+Subject: Sutra fork from upstream `v0.9.0` @ `1f6dbb9322691c8a1754f25befe2f37c9aaa0567`.
+SF03 evidence is recorded in `docs/SF03-HUMAN-TASK-ADR.md` and
+`docs/SF03-HT-PROBE-MATRIX.md`; SF04 evidence is updated through PAR-015
+in `docs/SF04-PROBE-MATRIX.md` (Flowable 8.0.0 + PostgreSQL 16).
 
 Status legend (exactly one per row — no mixed states):
 SUPPORTED / PARTIAL / MISSING / INCOMPATIBLE / NOT RUN /
@@ -203,13 +203,11 @@ Remaining per-inner-kind gaps are tracked separately: MI over CallActivity/SubPr
 - M: 24 rows — SUPPORTED 7, PARTIAL 11, NOT RUN 3, MISSING 3
 - N: 1 row — MISSING 1
 
-Totals (95 numbered rows):
+Historical SF01 baseline totals (95 numbered rows; superseded by the SF03/SF04 deltas below):
 SUPPORTED 27 · PARTIAL 39 · MISSING 20 · NOT RUN 7 ·
 ACCEPTED_DIVERGENCE 2 · INCOMPATIBLE 0 · BLOCKED 0
 
-Headline P0: Human Task entity (C0–C13), Multi-instance execution depth —
-`sequential` ignored, no concurrent executions, no MI userTask (D4–D9),
-migration depth (E1), signal/conditional events (F1–F2).
+Historical SF01 headline gaps (superseded by the SF03/SF04 updates below): Human Task entity, Multi-instance execution depth, migration depth, and signal/conditional events.
 
 ## SF03 delta (2026-12-08, branch `agent/sf03-a-human-task-entity`)
 
