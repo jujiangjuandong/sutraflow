@@ -136,9 +136,19 @@ pub struct MiIteration {
     pub started: bool,
 }
 
+/// One variable shadowed by the MI-local scope. Keeping both presence and value lets
+/// completion restore an outer variable exactly (including an explicit FEEL null) or remove
+/// a name that did not exist before the MI started.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MiOuterVariable {
+    pub existed: bool,
+    pub value: serde_json::Value,
+}
+
 /// The durable state of one OPEN multi-instance activity (SF04-B): which iterations
-/// exist, which are done, and each iteration's identity + scoped vars. Keyed by the MI
-/// node id in [`ExecutionState::mi_records`]; removed when the MI completes.
+/// exist, which are done, each iteration's identity + scoped vars, and the outer values
+/// shadowed by the MI scope. Keyed by the MI node id in
+/// [`ExecutionState::mi_records`]; removed when the MI completes.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MiRecord {
     /// BPMN `isSequential` — at most one iteration active at a time.
@@ -149,6 +159,10 @@ pub struct MiRecord {
     /// (the BPMN `nrOfCompletedInstances` value at completion).
     pub completed: usize,
     pub iterations: Vec<MiIteration>,
+    /// Values that existed before MI-local names were installed. Default keeps SF04
+    /// snapshots written before this field readable.
+    #[serde(default)]
+    pub outer_vars: BTreeMap<String, MiOuterVariable>,
 }
 
 /// Outcome of a stateful execution pass ([`TokenExecutor::execute_stateful_from`] /
@@ -4406,6 +4420,44 @@ impl TokenExecutor {
                     started: false,
                 });
             }
+            // BPMN MI variables live in the MI scope, not the process scope. Preserve
+            // any outer values they shadow so the scope can be unwound when the MI leaves.
+            // This also makes nested MI with the same item/counter names restore its parent
+            // iteration's values rather than leaking the inner MI's last iteration.
+            let mut scoped_names = BTreeMap::<String, ()>::new();
+            for iteration in &iterations {
+                for name in iteration.vars.keys() {
+                    scoped_names.insert(name.clone(), ());
+                }
+            }
+            if collection.is_some() {
+                scoped_names.insert(item_var.to_string(), ());
+            }
+            for name in [
+                "nrOfInstances",
+                "nrOfActiveInstances",
+                "nrOfCompletedInstances",
+            ] {
+                scoped_names.insert(name.to_string(), ());
+            }
+            let outer_vars = {
+                let ctx = state.ctx.borrow();
+                scoped_names
+                    .keys()
+                    .map(|name| {
+                        let existing = ctx.variables.get(name);
+                        (
+                            name.clone(),
+                            MiOuterVariable {
+                                existed: existing.is_some(),
+                                value: existing
+                                    .map(mi_value_to_json)
+                                    .unwrap_or(serde_json::Value::Null),
+                            },
+                        )
+                    })
+                    .collect()
+            };
             state.mi_records.insert(
                 id.to_string(),
                 MiRecord {
@@ -4413,6 +4465,7 @@ impl TokenExecutor {
                     total,
                     completed: 0,
                     iterations,
+                    outer_vars,
                 },
             );
             self.mi_publish_counts(id, state);
@@ -4634,17 +4687,17 @@ impl TokenExecutor {
         }
         state.wait_activity.remove(node);
         state.waiting.retain(|n| n != node);
+        // Unwind the MI-local variable scope. BPMN loop variables and nrOf* counters
+        // must not leak into the process scope; restore shadowed outer values (including
+        // explicit nulls), and remove names that were introduced only by this MI.
         let mut ctx = state.ctx.borrow_mut();
-        ctx.variables.insert(
-            "nrOfInstances".to_string(),
-            FeelValue::from(rec.total as i64),
-        );
-        ctx.variables
-            .insert("nrOfActiveInstances".to_string(), FeelValue::from(0i64));
-        ctx.variables.insert(
-            "nrOfCompletedInstances".to_string(),
-            FeelValue::from(rec.completed as i64),
-        );
+        for (name, outer) in rec.outer_vars {
+            if outer.existed {
+                ctx.variables.insert(name, mi_json_to_feel(&outer.value));
+            } else {
+                ctx.variables.remove(&name);
+            }
+        }
     }
 
     /// SF04-B: a resume satisfied ONE iteration of the MI at `node`. Marks that
