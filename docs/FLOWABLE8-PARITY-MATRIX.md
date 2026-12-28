@@ -1,4 +1,4 @@
-# Flowable 8 Parity Matrix (SF01, updated for SF03)
+# Flowable 8 Parity Matrix (SF01–SF04)
 
 Reference: Flowable `8.0.0` @ `0779d68e5a3385b74d8acb8bc37901ff54513249`.
 Subject: Sutra upstream `v0.9.0` @ `1f6dbb9322691c8a1754f25befe2f37c9aaa0567`;
@@ -61,17 +61,19 @@ fails closed (D9). Evidence: `tests/flowable8-parity/evidence/ht*-*.json`,
 
 ## D. Multi-instance
 
-| # | Capability | Sutra | Status | Evidence |
+| # | Capability | Sutra implementation | Status | Evidence / boundary |
 |---|---|---|---|---|
-| D1 | Parallel / sequential MI node | `MultiInstance{sequential}` | PARTIAL | structure exists; execution semantics see D7/D8 |
-| D2 | collection / element variable | `loop_data_input_ref`, `input_data_item` | PARTIAL | executor.rs:4096-4228 |
-| D3 | loopCardinality / completionCondition | present (FEEL) | PARTIAL | executor.rs:4106-4139 |
-| D4 | nrOf* instance counters | not found in model | MISSING | — |
-| D5 | 会签/或签/顺序签 voting semantics | completion_condition only; no voting semantics | MISSING | — |
-| D6 | dynamic add/remove sign, sibling cancel, per-instance vars, idempotent complete | not found | MISSING | — |
-| D7 | `isSequential` honored at execution | parsed into the model (`model.rs:560`, `loader.rs:1685`) but the `Node::MultiInstance` arm destructures with `..` and drops it (`executor.rs:1497-1504`); `run_multi_instance` takes no `sequential` parameter (`executor.rs:4096-4105`) | MISSING | Agent 00 finding, source-verified |
-| D8 | parallel MI = concurrent executions | `run_multi_instance` is a `for` loop calling `execute_inner` per iteration (`executor.rs:4111-4123`); no token/execution fan-out — parallel MI is serialized inside a single pass | MISSING | Agent 00 finding, source-verified |
-| D9 | MI over userTask / persisted MI human tasks | `execute_inner` accepts only ServiceTask/ScriptTask/ManualTask/CallActivity/SubProcess; `UserTask` falls into the `other =>` fatal arm (`executor.rs:4291-4328`) — fails closed; no persisted MI task execution exists | MISSING | Agent 00 finding, source-verified |
+| D1 | Parallel / sequential MI node | Durable `MiRecord` / `MiIteration`; per-iteration AII and independent waits | SUPPORTED | PAR-010, PAR-012, PAR-013, RESTART-MI |
+| D2 | Collection / element variable | `loopDataInputRef` FEEL collection resolution; typed per-iteration `inputDataItem` capture | SUPPORTED for input collection | PAR-014 19/19; `loopDataOutputRef` remains unmodeled |
+| D3 | loopCardinality / completionCondition | Cardinality + live FEEL completion condition evaluated as iterations complete | SUPPORTED | PAR-010 and PAR-015 16/16 |
+| D4 | nrOfInstances / nrOfActiveInstances / nrOfCompletedInstances | Published during MI execution and updated on start/completion; outer values restored when MI scope leaves | SUPPORTED | PAR-015 16/16; executor unit tests |
+| D5 | 会签/或签/顺序签 voting semantics | No dedicated voting model; applications can express simple early exit with completionCondition | MISSING | SF04-late; completionCondition is not a full voting service |
+| D6 | Dynamic add/remove instances | No runtime MI instance add/remove API; sibling cancellation on completionCondition is supported | PARTIAL | Dynamic add/remove deferred to SF05; PAR-015 verifies sibling cancellation |
+| D7 | `isSequential` honored at execution | Sequential MI starts at most one unfinished iteration and starts the next only after completion | SUPPORTED | PAR-013 17/17; RESTART-MI 14/14 |
+| D8 | Parallel MI independent executions / waits | Parallel MI fans out independent iteration state and allows multiple same-node waits keyed by AII; this is logical BPMN concurrency, not a claim of one OS thread per iteration | SUPPORTED | PAR-012 22/22; PAR-014 19/19 |
+| D9 | MI over userTask / persisted MI human tasks | One managed task per iteration; independent claim/complete; early-exit cancellation is transactional | SUPPORTED | PAR-011 11/11, PAR-012 22/22, PAR-013 17/17, PAR-015 16/16 |
+
+Remaining per-inner-kind gaps are tracked separately: MI over CallActivity/SubProcess, MI over message/timer catch activities, and per-iteration timer-boundary scheduling have not yet earned a SUPPORTED claim. See `docs/SF04-PROBE-MATRIX.md`.
 
 ## E. Dynamic state migration
 
@@ -222,30 +224,21 @@ Remaining honest gaps: MI depth (D4–D9 unchanged — parallel MI still serial,
 task-due scheduler actions, standalone task-cancel verb, full IdP directory
 (K5/M23 stay PARTIAL).
 
-## SF04-B delta (2026-12-11, branch `agent/sf03-a-human-task-entity`)
+## SF04 implementation delta (updated 2026-12-28)
 
-Multi-instance execution per `docs/SF04-MULTI-INSTANCE-ADR.md` (ADR-SF04-01,
-activity-instance-keyed waits). Rows changed since the SF03 baseline:
+SF04-A/B are implemented on `agent/sf03-a-human-task-entity`. Evidence:
+`docs/SF04-PROBE-MATRIX.md`, PAR-011..PAR-015 and RESTART-MI JSON files.
 
-- **D1** PARTIAL → SUPPORTED — parallel + sequential MI execute real
-  per-iteration activity instances (PAR-012/013 live, 22/22 + 17/17).
-- **D4** MISSING → PARTIAL — `nrOfInstances`/`nrOfActiveInstances`/
-  `nrOfCompletedInstances` are published at MI finalize; not yet asserted
-  by a dual-engine probe.
-- **D7** MISSING → SUPPORTED — `isSequential` honored (`max_active=1`);
-  sequential MI verified live (PAR-013).
-- **D8** MISSING → SUPPORTED — parallel MI fans out concurrent iterations,
-  each parking its own wait + managed task under its own aii (PAR-012).
-- **D9** MISSING → SUPPORTED — MI userTask persists one managed task per
-  iteration; aii-fenced completion, restart-mid-MI recovery verified
-  (PAR-011/012/013 + RESTART-MI, all PASS).
+- D1, D3, D4, D7, D8 and D9 are now SUPPORTED within the explicitly tested
+  scope described in section D.
+- D2 is SUPPORTED for collection input (`loopDataInputRef`) by PAR-014;
+  output collection (`loopDataOutputRef`) remains unmodeled.
+- D5 remains MISSING (voting semantics).
+- D6 remains PARTIAL: dynamic add/remove is deferred to SF05; cancellation
+  of outstanding siblings after a satisfied completionCondition is verified
+  by PAR-015.
+- Per-iteration timer-boundary scheduling and MI over CallActivity/SubProcess
+  or message/timer catch inner activities remain unverified.
 
-SF04-B-adjusted totals over the same 95 rows:
-SUPPORTED 36 · PARTIAL 41 · MISSING 9 · NOT RUN 7 ·
-ACCEPTED_DIVERGENCE 2 · INCOMPATIBLE 0 · BLOCKED 0.
-
-Remaining honest gaps in §D: voting semantics beyond `completionCondition`
-(D5), dynamic add/remove sign (D6), `loopDataOutputRef` output collection,
-MI over CallActivity/SubProcess per-inner-kind verification, timer-boundary
-per-iteration scheduling, and a dual-engine collection-iteration probe
-(unit-tested only). See `docs/SF04-PROBE-MATRIX.md` for probe evidence.
+Aggregate matrix totals are intentionally not repeated here until the full
+95-row status set is recomputed from the updated table.
